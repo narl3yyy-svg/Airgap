@@ -1,5 +1,31 @@
 # Airgap Release Notes
 
+## v0.18.1 (2026-11-30)
+
+### Screen sharing
+- A screen button next to the call buttons starts a call that shows your
+  screen. During a video call, the screen button in the call switches
+  between your camera and your screen; the browser's *Stop sharing* goes
+  back to the camera. Desktop app and desktop browsers (phones can't share
+  their screen from the app).
+- The desktop app asks which screen or window to share (macOS shows its own
+  picker), and only Airgap's own page can ask.
+
+### Files in group chats
+- Send files, folders and shared folders in a group chat, like in a
+  one-to-one chat (paperclip, folder button, drag and drop, paste). Each
+  member who is your contact gets it end-to-end encrypted, and it shows once
+  in the group chat on every device. Members who aren't your contacts can't
+  get files from you; Airgap says who was left out.
+
+### Share files
+- Contacts are listed right away (no *Pick contacts* menu); from a group
+  chat its members are ticked.
+- New: **They can add, change and delete files** shares a folder two-way,
+  and every change shows who made it and when (your own changes carry no
+  timestamp). *My shares* and *Shared with me* list these folders with
+  their recent changes.
+
 ## v0.18.0 (2026-11-29)
 
 ### Airgap

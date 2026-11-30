@@ -8,8 +8,8 @@
 // localhost certificate, and stops cleanly when this app closes its stdin.
 "use strict";
 
-const { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, session, shell,
-  systemPreferences } = require("electron");
+const { app, BrowserWindow, Menu, Notification, Tray, desktopCapturer, dialog, nativeImage,
+  session, shell, systemPreferences } = require("electron");
 const { spawn } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -253,7 +253,7 @@ function setUpSession() {
   });
   const allowed = new Set([
     "media", "notifications", "clipboard-sanitized-write", "clipboard-read", "fullscreen",
-    "speaker-selection", "fileSystem",
+    "speaker-selection", "fileSystem", "display-capture",
   ]);
   ses.setPermissionRequestHandler((wc, permission, callback, details) => {
     const ok = allowed.has(permission) && sameOrigin(details.requestingUrl || wc.getURL());
@@ -271,6 +271,37 @@ function setUpSession() {
   ses.setPermissionCheckHandler((_wc, permission, requestingOrigin) =>
     allowed.has(permission) && sameOrigin(requestingOrigin));
   ses.setDevicePermissionHandler(() => false);
+  // Screen sharing in a call: only for Airgap's own page, and only what you
+  // pick (macOS shows its own picker; elsewhere a screen or window list).
+  ses.setDisplayMediaRequestHandler((request, callback) => {
+    if (!sameOrigin(request.securityOrigin || request.frame?.url || "")) {
+      callback({});
+      return;
+    }
+    pickScreen().then((source) => callback(source ? { video: source } : {}))
+      .catch(() => callback({}));
+  }, { useSystemPicker: true });
+}
+
+async function pickScreen() {
+  const sources = await desktopCapturer.getSources({ types: ["screen", "window"] });
+  const screens = sources.filter((s) => s.id.startsWith("screen:"));
+  const windows = sources.filter((s) => s.id.startsWith("window:") && s.name && !/^Airgap/.test(s.name));
+  const choices = [...screens, ...windows].slice(0, 12);
+  if (choices.length <= 1) return choices[0] || null;
+  const labels = choices.map((s, i) => (s.id.startsWith("screen:")
+    ? (screens.length > 1 ? `Screen ${i + 1}` : "Entire screen")
+    : `Window: ${s.name.slice(0, 40)}`));
+  const { response } = await dialog.showMessageBox(win && !win.isDestroyed() ? win : undefined, {
+    type: "question",
+    title: "Share your screen",
+    message: "What should your contact see?",
+    buttons: [...labels, "Cancel"],
+    cancelId: labels.length,
+    defaultId: 0,
+    noLink: true,
+  });
+  return response < choices.length ? choices[response] : null;
 }
 
 function createWindow() {

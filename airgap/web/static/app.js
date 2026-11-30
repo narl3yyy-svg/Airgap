@@ -534,6 +534,7 @@
   function messageForSelectedPeer(m) {
     if (!state.selectedPeer || !m) return false;
     const gid = m.metadata?.group_id;
+    if (m.metadata?.group_copy) return false;  // (a group file shows once)
     if (state.selectedGroup) return gid === state.selectedGroup;
     if (gid) return false;  // group messages never show in a one-to-one chat
     const peer = normalizeHash(state.selectedPeer);
@@ -2492,7 +2493,7 @@
     if (!hashId || !file) return false;
     // Not connected right now is fine: the file waits and goes out when the
     // contact is reachable again, like a message.
-    if (!isPeerLinked(hashId)) await connectPeer(hashId, false);
+    if (!groupById(hashId) && !isPeerLinked(hashId)) await connectPeer(hashId, false);
     if (state.settings?.shrink_photos) file = await shrinkPhoto(file);
     const key = `p${++preparingSeq}`;
     preparing.set(key, { peer: hashId, name: file.name, size: file.size || 0, sent: 0,
@@ -2543,7 +2544,27 @@
     logActivity(`Upload of ${file.name} failed: ${why}`);
   }
 
+  /** A file or a folder to a group: each member who is your contact gets it. */
+  async function sendToGroup(gid, path, { folder = false, quiet = false, label = "" } = {}) {
+    const { ok, data } = await apiPost(`/api/groups/${encodeURIComponent(gid)}/transfer`,
+      { path, folder }, { silent: true });
+    if (!ok) {
+      toast(data?.error || "Sending to the group failed", "error");
+      return false;
+    }
+    if (!quiet) {
+      const later = data.queued ? ` (${data.queued} when they're back)` : "";
+      toast(`Sending ${label} to ${data.sent} member${data.sent === 1 ? "" : "s"}${later}`);
+    }
+    if (data.skipped?.length) {
+      toast(`Not sent to ${data.skipped.join(", ")}: only to members who are your contacts`);
+    }
+    if (state.selectedGroup === gid) loadMessages();
+    return data.queued === data.sent ? "queued" : "sending";
+  }
+
   async function startFileTransfer(path, file, hashId, peerName, quiet) {
+    if (groupById(hashId)) return sendToGroup(hashId, path, { quiet, label: file.name });
     const { ok, data: sent } = await apiPost("/api/transfer", {
       recipient_hash: hashId,
       path,
@@ -2567,15 +2588,16 @@
 
   async function sendFiles(files) {
     if (!state.selectedPeer || !files?.length) return;
-    if (state.selectedGroup) {
-      toast("Files can't be sent to groups yet");
-      return;
-    }
     await sendDroppedFiles(files, state.selectedPeer, state.selectedName);
   }
 
   async function sendFolderToPeer(folderPath, hashId, peerName) {
     if (!hashId || !folderPath) return false;
+    if (groupById(hashId)) {
+      const name = folderPath.split("/").filter(Boolean).pop() || "folder";
+      toast(`Zipping ${name}…`);
+      return !!(await sendToGroup(hashId, folderPath, { folder: true, label: `${name}.zip` }));
+    }
     if (!isPeerLinked(hashId)) {
       toast(`Connecting to ${peerName || "peer"}…`);
       await connectPeer(hashId, false);
@@ -2691,16 +2713,14 @@
         chatDragDepth += 1;
         const label = $("#chat-drop-label");
         if (label) {
-          label.textContent = state.selectedGroup
-            ? "Files can't be sent to groups yet"
-            : `Drop to send to ${state.selectedName || "this contact"}`;
+          label.textContent = `Drop to send to ${state.selectedName || "this contact"}`;
         }
         chatOverlay?.classList.remove("hidden");
       });
       chat.addEventListener("dragover", (e) => {
         if (!e.dataTransfer?.types?.includes("Files") || !state.selectedPeer) return;
         e.preventDefault();
-        e.dataTransfer.dropEffect = state.selectedGroup ? "none" : "copy";
+        e.dataTransfer.dropEffect = "copy";
       });
       chat.addEventListener("dragleave", (e) => {
         if (!e.dataTransfer?.types?.includes("Files")) return;
@@ -2773,10 +2793,6 @@
       const files = filesFromClipboard(e);
       if (!files.length) return;  // (text: pasted as usual)
       e.preventDefault();
-      if (state.selectedGroup) {
-        toast("Files can't be sent to groups yet");
-        return;
-      }
       const name = state.selectedName || "this contact";
       const what = files.length === 1 ? `“${files[0].name}”` : `${files.length} files`;
       if (!(await ask(`Send ${what} to ${name}?`, { ok: "Send" }))) return;

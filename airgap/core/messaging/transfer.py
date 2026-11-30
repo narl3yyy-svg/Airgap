@@ -725,6 +725,7 @@ class TransferMixin:
         transport: str = "tcp",
         filename: str | None = None,
         sync: dict[str, Any] | None = None,
+        group_id: str = "",
     ) -> FileTransfer | None:
         link = self.get_link(recipient_hash)
         if not link or not link.handshake_complete:
@@ -735,6 +736,8 @@ class TransferMixin:
         transfer = self._new_outgoing(recipient_hash, path, link.transport, filename)
         if sync:
             transfer.metadata["sync"] = sync
+        if group_id:
+            transfer.metadata["group_id"] = group_id  # (shown in that group's chat)
         transfer.state = TransferState.OFFERED
         await self._send_file_offer(link, transfer)
         return transfer
@@ -746,12 +749,15 @@ class TransferMixin:
         *,
         transport: str = "tcp",
         filename: str | None = None,
+        group_id: str = "",
     ) -> FileTransfer:
         """Create an outgoing transfer for a contact with no session yet.
 
         It waits PAUSED (offset 0) and is offered by resume_transfer when the
         contact's session comes up."""
         transfer = self._new_outgoing(recipient_hash, path, transport, filename)
+        if group_id:
+            transfer.metadata["group_id"] = group_id
         transfer.state = TransferState.PAUSED
         log.info("Contact %s unreachable — file %s queued", recipient_hash[:8], transfer.id)
         return transfer
@@ -768,6 +774,8 @@ class TransferMixin:
             offer["ttl"] = int(transfer.metadata["ttl"])
         if transfer.metadata.get("sync"):
             offer["sync"] = transfer.metadata["sync"]
+        if transfer.metadata.get("group_id"):
+            offer["group"] = transfer.metadata["group_id"]
         packet = self._seal(link, MessageType.FILE_OFFER, encode_payload(offer))
         await self._send_raw(link.transport_peer_id, link.transport, packet)
 
@@ -913,6 +921,9 @@ class TransferMixin:
             transfer.metadata["ttl"] = ttl  # the sender's disappearing timer
         if sync_meta is not None:
             transfer.metadata["sync"] = sync_meta
+        group_id = self.file_group(hash_id, data.get("group"))
+        if group_id and sync_meta is None:
+            transfer.metadata["group_id"] = group_id  # sent to a group we share
         self._transfers[transfer_id] = transfer
         if ask:
             # Larger than "Download automatically up to": it waits until the

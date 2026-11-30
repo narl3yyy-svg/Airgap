@@ -305,6 +305,51 @@ class GroupMixin:
                 out.append(h)
         return out
 
+    def file_group(self: MessagingBackend, sender: str, raw: object) -> str:
+        """The group a received file was sent to, if it's a group we're both
+        in ('' otherwise: then it shows in the one-to-one chat)."""
+        gid = str(raw or "").lower()
+        if not is_valid_group_id(gid):
+            return ""
+        group = self.groups.get(gid)
+        if not group or group.get("left"):
+            return ""
+        members = member_hashes(group)
+        return gid if sender in members and self._me() in members else ""
+
+    async def send_group_file(
+        self: MessagingBackend, group_id: str, path: Path, *, folder: bool = False
+    ) -> dict[str, Any]:
+        """Send a file (or a folder, zipped) to a group: to every member who is
+        your contact, each as a normal end-to-end encrypted transfer. Members
+        who aren't your contacts can't get it from you (``skipped``)."""
+        group = self.groups.get(group_id)
+        me = self._me()
+        if not group or group.get("left") or me not in member_hashes(group):
+            raise GroupError("you are not in this group")
+        sent: list[dict[str, Any]] = []
+        skipped: list[str] = []
+        for member in group.get("members", []):
+            hash_id = str(member.get("hash_id", ""))
+            if hash_id == me:
+                continue
+            peer = self.trusted.get(hash_id)
+            if not peer or peer.blocked:
+                skipped.append(str(member.get("name") or hash_id[:8]))
+                continue
+            copy = bool(sent)  # (the group chat shows the first one)
+            if folder:
+                result = await self.send_folder(hash_id, path, group_id=group_id, group_copy=copy)
+            else:
+                result = await self.send_file(hash_id, path, group_id=group_id, group_copy=copy)
+            if result:
+                sent.append(result)
+        return {
+            "sent": len(sent),
+            "queued": sum(1 for t in sent if t.get("state") == "paused"),
+            "skipped": skipped,
+        }
+
     async def send_group_message(self: MessagingBackend, group_id: str, text: str) -> ChatMessage:
         group = self.groups.get(group_id)
         me = self._me()

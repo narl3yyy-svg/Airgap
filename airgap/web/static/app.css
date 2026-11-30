@@ -1771,9 +1771,9 @@ html, body { touch-action: pan-x pan-y; }
 /* ── Group chats ── */
 #chat-active.group-chat #btn-call-voice,
 #chat-active.group-chat #btn-call-video,
-#chat-active.group-chat #btn-share-folder,
-#chat-active.group-chat #btn-send-folder-peer,
-#chat-active.group-chat #btn-file { display: none; }
+#chat-active.group-chat #btn-call-screen { display: none; }
+.call-overlay.screen-sharing .call-local-video { transform: none; }  /* (a screen isn't mirrored) */
+
 .bubble-sender { font-size: 0.72rem; font-weight: 600; margin-bottom: 0.15rem; opacity: 0.9; }
 .group-new-btn { width: 100%; margin: 0 0 0.5rem; display: flex; align-items: center; justify-content: center; gap: 0.4rem; }
 .group-new-btn svg { width: 16px; height: 16px; }

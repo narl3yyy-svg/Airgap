@@ -36,10 +36,9 @@ on the device is encrypted too.
 </table>
 
 > [!NOTE]
-> **Version 0.18.0.** Shared folders show who added, changed or deleted each
-> file, and when. Only verified contacts can call you or send files, and
-> Airgap stays quiet until you or a contact sends something. Install it on
-> every device you pair. See the [release notes](airgap/RELEASE_NOTES.md).
+> **Version 0.18.1.** Screen sharing in calls, files and folders in group
+> chats, and folders your contacts can edit, with every change showing who
+> made it and when. See the [release notes](airgap/RELEASE_NOTES.md).
 
 ## Contents
 
@@ -56,11 +55,11 @@ Get the latest version from **[GitHub Releases](https://github.com/narl3yyy-svg/
 
 | Platform | Download | Requirements |
 |:--|:--|:--|
-| <img src="https://img.shields.io/badge/-Windows-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows" /> | `Airgap-0.18.0-windows-x64-setup.exe` | Windows 10/11, x64 |
-| <img src="https://img.shields.io/badge/-macOS-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" /> | `Airgap-0.18.0-macos-arm64.dmg` | macOS 12+, Apple silicon (M1 and newer) |
-| <img src="https://img.shields.io/badge/-Android-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" /> | `Airgap-0.18.0.apk` | Android 8+ |
-| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.0-linux-amd64.deb` | Ubuntu 22.04+ / Kubuntu / Debian 12+, x64 ([install](#desktop-app-linux-ubuntu--kubuntu--debian-x64)) |
-| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.0-source.zip` | Python 3.12+ ([from source](#installation)) |
+| <img src="https://img.shields.io/badge/-Windows-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows" /> | `Airgap-0.18.1-windows-x64-setup.exe` | Windows 10/11, x64 |
+| <img src="https://img.shields.io/badge/-macOS-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" /> | `Airgap-0.18.1-macos-arm64.dmg` | macOS 12+, Apple silicon (M1 and newer) |
+| <img src="https://img.shields.io/badge/-Android-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" /> | `Airgap-0.18.1.apk` | Android 8+ |
+| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.1-linux-amd64.deb` | Ubuntu 22.04+ / Kubuntu / Debian 12+, x64 ([install](#desktop-app-linux-ubuntu--kubuntu--debian-x64)) |
+| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.1-source.zip` | Python 3.12+ ([from source](#installation)) |
 
 Python and Tor are built into the Windows, macOS, Linux (.deb) and Android apps: nothing else to install.
 
@@ -121,10 +120,10 @@ on the internet are turned away before anything is read.
 | 🛰️ **Direct across networks** | Encrypted UDP hole punching through both NATs (IPv4 and IPv6). Reliable and ordered for chat and files, with separate datagrams for call media. Follows a phone to a new network |
 | 🧅 **Tor as the doorbell** | Find trusted contacts on any network without a server; built into the Android and desktop apps |
 | 📡 **Serial radios** | Chat, files and voice with no network: private contact beacons and a reliable link built for lossy half-duplex radios |
-| 📞 **Voice & video calls** | WebRTC inside the encrypted session, with no third-party servers; voice even works over a serial radio |
+| 📞 **Calls & screen sharing** | Voice, video and screen sharing over WebRTC inside the encrypted session, with no third-party servers; voice even works over a serial radio |
 | 📁 **Files, folders & sync** | Fast, resumable streaming (zstd, verified SHA-256), E2EE folder sharing, and two-way folder sync with conflict copies, a 30-day trash and a log of who changed what |
 | 🔎 **Search in chats** | Find any word in a conversation, highlighted, with a match count; on the device only |
-| 👥 **Group chats** | Up to 32 members, end-to-end encrypted, each message signed by its author |
+| 👥 **Group chats** | Up to 32 members, end-to-end encrypted, each message signed by its author; files, folders and shared folders too |
 | ✅ **Verified contacts** | 60-digit safety numbers; automatic when you pair in person (QR, link or NFC tap). Only verified contacts can call you or send files |
 | 🕶️ **Private by default** | Contact requests instead of an open inbox; discovery only by hand, on your own networks; quiet until a message goes out or comes in; app lock and private notifications |
 | 💾 **Encrypted at rest** | Keys, contacts, chats, groups and settings sealed (Android Keystore / Windows DPAPI); encrypted backup and restore |
@@ -568,6 +567,10 @@ Tap the contact's name at the top of a chat, the **⋮** next to a contact, or l
 
 ### Calls
 
+**Screen sharing.** The screen button next to the call buttons (desktop app and desktop browsers) starts a call that shows your screen instead of your camera; during any video call the screen button in the call switches between camera and screen. In the desktop app you pick a screen or a window (macOS shows its own picker). The screen travels like the camera picture: inside the encrypted session, never through a server.
+
+**Files in groups.** The paperclip, folder and share buttons work in group chats too: each member who is your contact gets the file as a normal end-to-end encrypted transfer, and it shows once in the group chat. Members who aren't your contacts can't get files from you (you're told who was left out).
+
 Voice and video calls use WebRTC. Offer/answer are sent inside the encrypted Airgap session, so DTLS fingerprints are authenticated by the contact's identity key. The media itself also goes through the session: each device runs a tiny media forwarder on localhost (127.0.0.1) for its own browser/WebView, which passes the (already DTLS-SRTP encrypted) packets to the other phone as encrypted `CALL_MEDIA` messages. So **calls work wherever chat works** — same Wi-Fi, WireGuard/VPN or direct UDP/IPv6 — with no STUN/TURN server. Calls never go over Tor: if a contact is only reachable there, the call starts once the direct connection is up (usually a few seconds). **Back to chat during a call:** tap **Chat** in the top-left corner of the call (or use Android's back gesture) and the call shrinks to a small window at the top right (their video, or a pill with the timer for a voice call) while you text, send files or open other chats; drag it anywhere, tap it to bring the call back, or hang up from it. During a video call the camera button switches between the **front and rear camera** (on whichever side answered or called); on Android, **Answer** on the ringing notification answers straight away. **Switching networks mid-call** (Wi-Fi ↔ mobile data) doesn't end the call: it shows *Reconnecting…* and resumes once the session is back (it waits up to 90 s), restarting the WebRTC connection over the new path.
 
 **Earpiece / speaker (Android).** Calls start on the earpiece (voice) or the loudspeaker (video). A wired or Bluetooth headset takes over when connected. The speaker button switches between them. The app applies the route again when the other side's audio starts and when a headset is plugged in or removed, because the WebView's audio engine can reset it on some phones. On Android 12+ it uses `setCommunicationDevice` and falls back to the speakerphone switch if the phone refuses. Speaker volume during a call is the phone's *call* volume: press the volume keys while in the call.
@@ -944,7 +947,7 @@ Full history: [airgap/RELEASE_NOTES.md](airgap/RELEASE_NOTES.md). Click the vers
 
 **Planned**
 
-- [ ] Files and voice/video calls in group chats
+- [ ] Voice/video calls in group chats
 - [ ] Wi-Fi Direct / Bluetooth transport for phone-to-phone without a router
 - [ ] Per-contact "always use Tor" (hide who talks to whom even when a direct path exists)
 - [ ] Faster direct UDP: native packet processing (batching, GSO) for >30 MB/s per phone

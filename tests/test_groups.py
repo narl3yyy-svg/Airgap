@@ -152,3 +152,50 @@ async def test_invite_from_non_contact_is_ignored(tmp_path: Path) -> None:
     finally:
         await a.stop()
         await b.stop()
+
+
+async def test_files_and_folders_to_a_group(trio, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+    """A file sent to a group reaches each member who is the sender's contact,
+    shows once in the group chat on every device, and never in a one-to-one chat."""
+    import os
+
+    a, b, c = trio
+    gid = (await a.create_group("Weekend", [h(b), h(c)]))["id"]
+    assert await wait_for(lambda: b.groups.get(gid) is not None and c.groups.get(gid) is not None)
+    src = tmp_path / "photo.jpg"
+    src.write_bytes(os.urandom(80_000))
+    result = await a.send_group_file(gid, src)
+    assert result["sent"] == 2 and result["skipped"] == []
+
+    def group_files(node):  # type: ignore[no-untyped-def]
+        return [m for m in node.get_messages(group=gid) if m["metadata"].get("transfer_id")]
+
+    for member in (b, c):
+        assert await wait_for(lambda m=member: any(
+            f["metadata"].get("state") == "complete" for f in group_files(m)), timeout=15)
+        assert len(group_files(member)) == 1
+        assert not [m for m in member.get_messages(peer=h(a)) if m["metadata"].get("transfer_id")]
+    assert len(group_files(a)) == 1  # (one bubble for both members' copies)
+
+    # Bob isn't Carol's contact: Bob's file reaches Alice only.
+    folder = tmp_path / "trip"
+    folder.mkdir()
+    (folder / "notes.txt").write_text("hello")
+    result = await b.send_group_file(gid, folder, folder=True)
+    assert result["sent"] == 1 and result["skipped"] == ["carol"]
+    assert await wait_for(lambda: any(
+        f["metadata"].get("filename") == "trip.zip" and f["metadata"].get("state") == "complete"
+        for f in group_files(a)), timeout=15)
+
+
+async def test_a_file_tagged_with_a_group_the_sender_isnt_in_stays_one_to_one(
+    trio,  # type: ignore[no-untyped-def]
+) -> None:
+    a, b, c = trio
+    gid = (await a.create_group("Just us", [h(c)]))["id"]
+    assert await wait_for(lambda: c.groups.get(gid) is not None)
+    assert a.file_group(h(c), gid) == gid
+    assert a.file_group(h(b), gid) == ""  # (Bob isn't in it)
+    assert a.file_group(h(c), "not-a-group") == ""
+    with pytest.raises(GroupError):
+        await b.send_group_file(gid, Path(__file__))

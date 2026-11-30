@@ -50,7 +50,11 @@
     switching: false,
     narrow: false,       // over a serial radio: low-bitrate voice only
     connectTimer: null,
+    sharing: false,      // sending the screen instead of the camera
   };
+  // Screen sharing needs getDisplayMedia: desktop browsers and the desktop
+  // app, not Android's WebView.
+  const canShareScreen = () => typeof navigator.mediaDevices?.getDisplayMedia === "function";
   // Answer tapped on the ringing notification, possibly before the offer
   // reached this (freshly opened) page: answer it when it arrives.
   let answerWanted = 0;
@@ -345,6 +349,91 @@
       call.facing === "user" ? "Switch to the rear camera" : "Switch to the front camera");
   }
 
+  /* ── Screen sharing ──
+   * The screen goes out as the call's video track (the sender's track is
+   * replaced, no renegotiation), so a video call can switch camera <-> screen
+   * at any time; the other side just sees a different picture. */
+  async function openScreen() {
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 15, max: 30 } }, audio: false,
+    });
+    const track = stream.getVideoTracks()[0];
+    if (!track) throw new Error("No screen was picked");
+    track.contentHint = "detail";  // (sharp text over smooth motion)
+    return track;
+  }
+
+  async function useVideoTrack(track) {
+    const old = call.local?.getVideoTracks()[0];
+    const sender = call.pc?.getSenders().find((s) => s.track === old)
+      || call.pc?.getSenders().find((s) => s.track?.kind === "video");
+    if (old) {
+      old.onended = null;
+      old.stop();
+      call.local.removeTrack(old);
+    }
+    if (track) {
+      track.enabled = true;
+      call.local.addTrack(track);
+    }
+    try { await sender?.replaceTrack(track || null); } catch (_) { /* keeps the old sender state */ }
+    const lv = $("#call-local-video");
+    if (lv) {
+      lv.srcObject = null;
+      lv.srcObject = call.local;
+      lv.play?.().catch(() => {});
+    }
+  }
+
+  function showSharing() {
+    $("#call-overlay")?.classList.toggle("screen-sharing", call.sharing);
+    const b = $("#call-share-screen");
+    if (b) {
+      b.classList.toggle("active", call.sharing);
+      b.setAttribute("aria-pressed", call.sharing ? "true" : "false");
+      b.setAttribute("aria-label", call.sharing ? "Stop sharing your screen" : "Share your screen");
+    }
+    if (call.sharing) $("#call-switch-camera")?.classList.add("hidden");
+    else showSwitchIfTwoCameras();
+  }
+
+  function stopWhenEnded(track) {
+    // The browser's own "Stop sharing" bar ends the track: back to the camera.
+    track.onended = () => { if (call.sharing) toggleScreen(); };
+  }
+
+  async function toggleScreen() {
+    if (!call.pc || !call.local || call.switching || !call.video) return;
+    call.switching = true;
+    try {
+      if (!call.sharing) {
+        let track;
+        try {
+          track = await openScreen();
+        } catch (err) {
+          if (err?.name !== "NotAllowedError" && err?.name !== "AbortError") {
+            app().toast?.(`Could not share the screen: ${err?.message || err?.name || "error"}`, "error");
+          }
+          return;
+        }
+        await useVideoTrack(track);
+        call.sharing = true;
+        call.cameraOff = false;
+        stopWhenEnded(track);
+      } else {
+        call.sharing = false;
+        let track = null;
+        try { track = (await openCamera(call.facing)).getVideoTracks()[0] || null; } catch (_) { /* no camera */ }
+        await useVideoTrack(track);
+        if (track) track.enabled = !call.cameraOff;
+      }
+    } finally {
+      call.switching = false;
+      showSharing();
+      updateButtons();
+    }
+  }
+
   function updateButtons() {
     const set = (sel, off, label) => {
       const b = $(sel);
@@ -460,8 +549,10 @@
       ringTimer: null, muted: false, cameraOff: false, speaker: false,
       startedAt: 0, lostAt: 0, recoverTimer: null, restarting: false, facing: "user", switching: false,
       narrow: false, connectTimer: null, healthTimer: null, recovering: false, latencyTimer: null,
+      sharing: false,
     });
-    $("#call-overlay")?.classList.remove("rear-camera");
+    $("#call-overlay")?.classList.remove("rear-camera", "screen-sharing");
+    $("#call-share-screen")?.classList.remove("active");
     routeAudio(false);  // (also ends the Android call notification)
     callScreen(false);
     $("#call-overlay")?.classList.remove("pip", "near");
@@ -605,6 +696,7 @@
     // Only now: before the camera is open, browsers list at most one camera
     // (privacy), so a check made earlier hid the button on a phone answering.
     if (call.video) showSwitchIfTwoCameras();
+    $("#call-share-screen")?.classList.toggle("hidden", !(call.video && canShareScreen()));
   }
 
   /* ── Surviving a network switch ──
@@ -706,7 +798,7 @@
   }
 
   /* ── Outgoing ── */
-  async function startCall(peer, peerName, video) {
+  async function startCall(peer, peerName, video, { screen = false } = {}) {
     if (!peer) return;
     if (call.state !== "idle") {
       app().toast?.("Already in a call", "error");
@@ -725,7 +817,33 @@
     setStatus("Starting…");
     try {
       call.pc = createPeerConnection(rtc);
-      attachLocal(await getMedia(video));
+      if (screen && video) {
+        // Screen share: the microphone plus the screen as the video.
+        let shown;
+        try {
+          shown = await openScreen();
+        } catch (err) {
+          if (err?.name === "NotAllowedError" || err?.name === "AbortError") {
+            reset();  // (picker closed: no call)
+            return;
+          }
+          throw new Error(`Could not share the screen: ${err?.message || err?.name || "error"}`);
+        }
+        let voice;
+        try {
+          voice = await getMedia(false);
+        } catch (err) {
+          shown.stop();
+          throw err;
+        }
+        voice.addTrack(shown);
+        attachLocal(voice);
+        call.sharing = true;
+        stopWhenEnded(shown);
+        showSharing();
+      } else {
+        attachLocal(await getMedia(video));
+      }
       await localDescription(call.pc, await call.pc.createOffer());
       setStatus("Calling…");
       const sent = await signal(peer, {
@@ -921,7 +1039,9 @@
   }
 
   window.airgapOnCallSignal = onSignal;
-  window.airgapCalls = { startCall, hangup, minimize, expand, isMini, state: () => call.state };
+  window.airgapCalls = {
+    startCall, hangup, minimize, expand, isMini, state: () => call.state, canShareScreen,
+  };
 
   document.addEventListener("DOMContentLoaded", bind);
   if (document.readyState !== "loading") bind();
@@ -938,6 +1058,12 @@
       const s = selected();
       if (s) startCall(s.hash, s.name, true);
     });
+    $("#btn-call-screen")?.addEventListener("click", () => {
+      const s = selected();
+      if (s) startCall(s.hash, s.name, true, { screen: true });
+    });
+    $("#call-share-screen")?.addEventListener("click", toggleScreen);
+    $("#btn-call-screen")?.classList.toggle("hidden", !canShareScreen());
     $("#call-accept-audio")?.addEventListener("click", () => accept(false));
     $("#call-accept-video")?.addEventListener("click", () => accept(true));
     $("#call-decline")?.addEventListener("click", () => decline());

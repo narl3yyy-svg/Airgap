@@ -818,6 +818,32 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
             return web.json_response({"error": str(exc)}, status=400)
         return web.json_response(msg.to_dict())
 
+    async def groups_transfer(request: web.Request) -> web.Response:
+        """Send a file, or a folder (zipped), to a group's members."""
+        gid = _group_id(request)
+        data = await request.json()
+        folder = bool(data.get("folder"))
+        path = _validate_path(str(data.get("path", "")), must_exist=True)
+        if not path or not (path.is_dir() if folder else path.is_file()):
+            return web.json_response(
+                {"error": "folder not found" if folder else "file not found"}, status=404
+            )
+        from airgap.utils.files import FolderZipError
+
+        try:
+            result = await node.backend.send_group_file(gid, path, folder=folder)
+        except GroupError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except FolderZipError as exc:
+            return web.json_response({"error": str(exc)}, status=507)
+        if not result["sent"]:
+            who = ", ".join(result["skipped"]) or "nobody"
+            return web.json_response(
+                {"error": f"no member of this group is your contact ({who})", **result},
+                status=400,
+            )
+        return web.json_response(result)
+
     async def contact_request_decline(request: web.Request) -> web.Response:
         hash_id = request.match_info.get("hash_id", "").lower()
         if not is_valid_hash_id(hash_id):
@@ -1396,6 +1422,7 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
     app.router.add_post("/api/groups/{group_id}/leave", groups_leave)
     app.router.add_delete("/api/groups/{group_id}", groups_delete)
     app.router.add_post("/api/groups/{group_id}/messages", groups_send)
+    app.router.add_post("/api/groups/{group_id}/transfer", groups_transfer)
     app.router.add_post("/api/call/signal", call_signal)
     app.router.add_get("/api/call/ice", call_ice)
     app.router.add_post("/api/share/create", create_share)

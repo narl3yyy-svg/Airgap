@@ -12,8 +12,8 @@ android {
         applicationId = "com.airgap.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 138
-        versionName = "0.18.0"
+        versionCode = 139
+        versionName = "0.18.1"
 
         ndk {
             // One APK for phones (arm64). For an emulator or Chromebook add

@@ -1412,8 +1412,11 @@ class MessagingBackend(
         self._prune_messages()
         now = time.time()
         msgs = [m for m in self._messages if not 0 < expires_at(m) <= now]
-        if group:
-            msgs = [m for m in msgs if m.metadata.get("group_id") == group]
+        if group:  # (a file sent to a group shows once: not each member's copy)
+            msgs = [
+                m for m in msgs
+                if m.metadata.get("group_id") == group and not m.metadata.get("group_copy")
+            ]
         elif peer:
             msgs = [
                 m for m in msgs
@@ -1496,6 +1499,7 @@ class MessagingBackend(
         transport: str,
         transfer: dict[str, Any],
         direction: str,
+        group_copy: bool = False,
     ) -> None:
         meta = transfer.get("metadata") or {}
         msg = ChatMessage.create(
@@ -1521,6 +1525,12 @@ class MessagingBackend(
                 "waiting": bool(meta.get("waiting")),  # (sender: they have to tap)
             },
         )
+        if meta.get("group_id"):
+            msg.metadata["group_id"] = meta["group_id"]
+            if group_copy:
+                # A file sent to a group goes to each member: the group chat
+                # shows it once, the other members' copies stay out of sight.
+                msg.metadata["group_copy"] = True
         self.stamp_ttl(msg, wire_ttl(meta))
         self._messages.append(msg)
         self._persist_messages()
@@ -1569,6 +1579,8 @@ class MessagingBackend(
         *,
         transport: str = "tcp",
         filename: str | None = None,
+        group_id: str = "",
+        group_copy: bool = False,
     ) -> dict[str, Any] | None:
         self.resume_reaching(recipient_hash)
         if not self.trusted.is_trusted(recipient_hash):
@@ -1585,6 +1597,7 @@ class MessagingBackend(
             # request open for a slow Tor dial.
             transfer = await self.queue_file(
                 recipient_hash, path, transport=effective_transport, filename=filename,
+                group_id=group_id,
             )
             link = self.data_link(recipient_hash)
             if link:
@@ -1598,6 +1611,7 @@ class MessagingBackend(
                 path,
                 transport=link.transport,
                 filename=filename,
+                group_id=group_id,
             )
             link_transport = link.transport
         if not transfer:
@@ -1610,11 +1624,13 @@ class MessagingBackend(
             transport=link_transport,
             transfer=data,
             direction="out",
+            group_copy=group_copy,
         )
         return data
 
     async def send_folder(
-        self, recipient_hash: str, folder: Path, *, transport: str = "tcp"
+        self, recipient_hash: str, folder: Path, *, transport: str = "tcp",
+        group_id: str = "", group_copy: bool = False,
     ) -> dict[str, Any] | None:
         from airgap.utils.files import FolderZipError, zip_path_to_temp_async
 
@@ -1630,6 +1646,8 @@ class MessagingBackend(
                 zip_path,
                 transport=transport,
                 filename=display_name,
+                group_id=group_id,
+                group_copy=group_copy,
             )
             if result:
                 transfer = self._transfers.get(result.get("id", ""))
