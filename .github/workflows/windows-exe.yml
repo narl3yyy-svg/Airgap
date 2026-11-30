@@ -15,12 +15,18 @@ on:
       - ".github/workflows/windows-exe.yml"
   workflow_dispatch:
   workflow_call:  # (release.yml builds every version for a release)
+    inputs:
+      ref:
+        description: "Tag or commit to build (default: what triggered the run)"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-exe-${{ github.ref }}
+  group: windows-exe-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -32,6 +38,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: actions/setup-python@v5
         with:

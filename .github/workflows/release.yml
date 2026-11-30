@@ -1,21 +1,25 @@
 name: Release
 
-# Push a version tag (git tag v0.18.0 && git push origin v0.18.0) and this
+# Push a version tag (git tag v0.18.1 && git push origin v0.18.1) and this
 # builds every version and publishes them as a GitHub release, with that
 # version's release notes:
 #   Windows installer, macOS disk image, Linux .deb, source zip, and the
 #   Android APK when the signing secrets are set (see android-apk.yml).
 # The tag must match airgap/__init__.py's version.
+#
+# Actions -> Release -> Run workflow publishes again (e.g. after adding the
+# signing secrets): run on main it builds the tag of main's version (v<version>),
+# run on a tag it builds that tag. Files already on the release are replaced.
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:  # (run it on a tag to publish that release again)
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release
   cancel-in-progress: false
 
 jobs:
@@ -26,14 +30,26 @@ jobs:
       version: ${{ steps.v.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+      - name: Which tag to release
+        id: pick
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            tag="${{ github.ref_name }}"
+          else
+            # Run from a branch: the tag of that branch's version.
+            v=$(python3 -c 'import re; print(re.search(r"__version__ = \"([^\"]+)\"", open("airgap/__init__.py").read()).group(1))')
+            tag="v$v"
+            git fetch --depth=1 origin "refs/tags/$tag:refs/tags/$tag" ||
+              { echo "::error::There's no tag $tag yet: push it first (git tag $tag && git push origin $tag)"; exit 1; }
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.pick.outputs.tag }}
       - name: Tag matches the app version
         id: v
         run: |
-          if [ "${{ github.ref_type }}" != "tag" ]; then
-            echo "::error::Run this on a version tag (v…), not a branch"
-            exit 1
-          fi
-          tag="${{ github.ref_name }}"
+          tag="${{ steps.pick.outputs.tag }}"
           v=$(python3 -c 'import re; print(re.search(r"__version__ = \"([^\"]+)\"", open("airgap/__init__.py").read()).group(1))')
           if [ "$tag" != "v$v" ]; then
             echo "::error::Tag $tag doesn't match the app version $v (airgap/__init__.py)"
@@ -46,15 +62,23 @@ jobs:
   windows:
     needs: check
     uses: ./.github/workflows/windows-exe.yml
+    with:
+      ref: ${{ needs.check.outputs.tag }}
   macos:
     needs: check
     uses: ./.github/workflows/macos-dmg.yml
+    with:
+      ref: ${{ needs.check.outputs.tag }}
   linux:
     needs: check
     uses: ./.github/workflows/linux-deb.yml
+    with:
+      ref: ${{ needs.check.outputs.tag }}
   android:
     needs: check
     uses: ./.github/workflows/android-apk.yml
+    with:
+      ref: ${{ needs.check.outputs.tag }}
     secrets: inherit
 
   publish:
