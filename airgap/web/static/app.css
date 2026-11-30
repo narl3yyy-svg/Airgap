@@ -1822,6 +1822,8 @@ html, body { touch-action: pan-x pan-y; }
 .share-editable-item { border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 0.65rem 0.8rem; }
 .share-editable-people { list-style: none; margin: 0.4rem 0; padding: 0; }
 .share-editable-people li { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-size: 0.85rem; padding: 0.2rem 0; }
+.share-editable-people .share-manage-btn { color: var(--accent); }
+.share-editable-people .share-manage-btn + .share-revoke-btn { margin-left: 0; }
 .share-grant-btn { display: flex; flex-direction: column; align-items: flex-start; gap: 0.15rem; }
 .share-grant-btn.active { border-color: var(--accent); }
 #share-password-row { margin: 0.5rem 0; }

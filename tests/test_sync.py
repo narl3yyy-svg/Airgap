@@ -74,7 +74,7 @@ async def test_changes_and_deletes_flow_both_ways(synced) -> None:  # type: igno
     await b.sync_now(sid)
     assert await wait_for(lambda: not (root_a / "docs" / "big.bin").exists(), timeout=20)
     assert list((root_a / META_DIR / "trash").rglob("big.bin"))
-    assert not (root_a / "docs").exists()  # emptied folder removed
+    assert (root_a / "docs").is_dir()  # (the folder itself still exists on B: kept)
     # Edits from B come back to A.
     (root_b / "hello.txt").write_text("from bob\n")
     await b.sync_now(sid)
@@ -256,3 +256,53 @@ async def test_a_member_cannot_pass_off_a_change_as_someone_elses(tmp_path: Path
     stored = bob._index("1" * 16)["x.txt"]
     assert stored["by"] == alice  # (Alice can only report her own changes)
     assert stored["at"] <= time.time()  # (and not from the future)
+
+
+async def test_folders_sync_even_when_empty(synced) -> None:  # type: ignore[no-untyped-def]
+    """An empty folder made on either side appears on the other; deleting the
+    last file in a folder keeps the folder; deleting a folder removes it."""
+    a, b, sid, root_a, root_b = synced
+    # Made on the invited side (a phone adding blank folders): reaches the owner.
+    (root_b / "Photos" / "2026").mkdir(parents=True)
+    (root_b / "Empty").mkdir()
+    await b.sync_now(sid)
+    assert await wait_for(
+        lambda: (root_a / "Photos" / "2026").is_dir() and (root_a / "Empty").is_dir(), timeout=20)
+    changes = next(s for s in a.list_syncs() if s["id"] == sid)["activity"]
+    assert {(c["path"], c["action"], c.get("dir")) for c in changes} >= {
+        ("Photos/2026", "added", True), ("Empty", "added", True)}
+
+    # Made by the owner: reaches the other side too.
+    (root_a / "Owner folder").mkdir()
+    await a.sync_now(sid)
+    assert await wait_for(lambda: (root_b / "Owner folder").is_dir(), timeout=20)
+
+    # The last file in a folder deleted: the folder stays on both sides.
+    (root_a / "Empty" / "note.txt").write_text("x")
+    await a.sync_now(sid)
+    assert await wait_for(lambda: (root_b / "Empty" / "note.txt").exists(), timeout=20)
+    (root_b / "Empty" / "note.txt").unlink()
+    await b.sync_now(sid)
+    assert await wait_for(lambda: not (root_a / "Empty" / "note.txt").exists(), timeout=20)
+    await a.sync_now(sid)
+    await b.sync_now(sid)
+    assert (root_a / "Empty").is_dir() and (root_b / "Empty").is_dir()
+
+    # A folder deleted: gone on the other side as well.
+    (root_b / "Photos" / "2026").rmdir()
+    (root_b / "Photos").rmdir()
+    await b.sync_now(sid)
+    assert await wait_for(lambda: not (root_a / "Photos").exists(), timeout=20)
+    assert next(s for s in a.list_syncs() if s["id"] == sid)["files"] == len(
+        [p for p in root_a.rglob("*") if p.is_file() and META_DIR not in p.parts])
+
+
+def test_folder_entries_from_a_contact_are_checked() -> None:
+    from airgap.core.messaging.sync import _clean_entry
+
+    vv = {"a" * 32: 1}
+    assert _clean_entry({"vv": vv, "dir": True}) == {
+        "sha": "", "size": 0, "mtime": 0, "vv": vv, "del": False, "dir": True}
+    # (a file still needs its hash; "dir" must be exactly true)
+    assert _clean_entry({"vv": vv}) is None
+    assert _clean_entry({"vv": vv, "dir": "yes"}) is None

@@ -2983,6 +2983,7 @@
         const people = group.map((s) => `<li>
             <span>${escapeHtml(s.peer_name || s.peer.slice(0, 8))}</span>
             <span class="share-grant-meta">${syncStatus(s)}</span>
+            <button type="button" class="share-revoke-btn share-manage-btn" data-sync-open="${escapeHtml(s.peer)}" data-sync-name="${escapeHtml(s.peer_name || "")}">Manage</button>
             <button type="button" class="share-revoke-btn" data-sync-stop="${escapeHtml(s.id)}">Stop</button>
           </li>`).join("");
         return `<div class="share-editable-item">
@@ -5027,9 +5028,10 @@
     if (!items.length || s.state === "offered") return "";
     const row = (a) => {
       const at = Number(a.at) || 0;
+      const what = a.dir ? `${a.action === "deleted" ? "deleted" : "added"} folder` : (SYNC_VERBS[a.action] || "changed");
       return `<li><span class="sync-activity-who${a.you ? " you" : ""}">${escapeHtml(a.name || "")}</span>
-        ${SYNC_VERBS[a.action] || "changed"}
-        <span class="sync-activity-path">${escapeHtml(a.path || "")}</span>
+        ${what}
+        <span class="sync-activity-path">${escapeHtml(a.path || "")}${a.dir ? "/" : ""}</span>
         <time datetime="${new Date(at * 1000).toISOString()}">${escapeHtml(`${formatDate(at)} ${formatTime(at)}`)}</time></li>`;
     };
     return `<details class="sync-activity" open>

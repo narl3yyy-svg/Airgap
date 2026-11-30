@@ -36,9 +36,10 @@ on the device is encrypted too.
 </table>
 
 > [!NOTE]
-> **Version 0.18.1.** Screen sharing in calls, files and folders in group
-> chats, and folders your contacts can edit, with every change showing who
-> made it and when. See the [release notes](airgap/RELEASE_NOTES.md).
+> **Version 0.18.2.** Shared folders now sync folders too, empty ones
+> included, and *My shares* has a **Manage** button. Also in 0.18: screen
+> sharing, files in group chats, and folders your contacts can edit, with
+> every change showing who made it and when. See the [release notes](airgap/RELEASE_NOTES.md).
 
 ## Contents
 
@@ -55,11 +56,11 @@ Get the latest version from **[GitHub Releases](https://github.com/narl3yyy-svg/
 
 | Platform | Download | Requirements |
 |:--|:--|:--|
-| <img src="https://img.shields.io/badge/-Windows-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows" /> | `Airgap-0.18.1-windows-x64-setup.exe` | Windows 10/11, x64 |
-| <img src="https://img.shields.io/badge/-macOS-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" /> | `Airgap-0.18.1-macos-arm64.dmg` | macOS 12+, Apple silicon (M1 and newer) |
-| <img src="https://img.shields.io/badge/-Android-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" /> | `Airgap-0.18.1.apk` | Android 8+ |
-| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.1-linux-amd64.deb` | Ubuntu 22.04+ / Kubuntu / Debian 12+, x64 ([install](#desktop-app-linux-ubuntu--kubuntu--debian-x64)) |
-| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.1-source.zip` | Python 3.12+ ([from source](#installation)) |
+| <img src="https://img.shields.io/badge/-Windows-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows" /> | `Airgap-0.18.2-windows-x64-setup.exe` | Windows 10/11, x64 |
+| <img src="https://img.shields.io/badge/-macOS-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" /> | `Airgap-0.18.2-macos-arm64.dmg` | macOS 12+, Apple silicon (M1 and newer) |
+| <img src="https://img.shields.io/badge/-Android-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" /> | `Airgap-0.18.2.apk` | Android 8+ |
+| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.2-linux-amd64.deb` | Ubuntu 22.04+ / Kubuntu / Debian 12+, x64 ([install](#desktop-app-linux-ubuntu--kubuntu--debian-x64)) |
+| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.2-source.zip` | Python 3.12+ ([from source](#installation)) |
 
 Python and Tor are built into the Windows, macOS, Linux (.deb) and Android apps: nothing else to install.
 
@@ -765,6 +766,7 @@ Contact's **⋮** → *Sync a folder…* → choose a folder (and the name they 
 
 - **Two-way and incremental.** Only changed files travel, through the normal end-to-end encrypted, resumable file transfer, checked against their SHA-256.
 - **Conflicts.** If you both change the same file before it syncs, both phones keep the same version under the original name and the other one next to it as `name (conflict <date> <device>).ext`. Nothing is lost.
+- **Folders** are copied too, empty ones included: a folder made on either side appears on the other, and deleting the last file in a folder keeps the folder.
 - **Deletes** are copied too, but on the other side the file goes to the hidden `.airgap-sync/trash` folder inside the synced folder for 30 days. A delete on one side and an edit on the other keeps the edit.
 - **One folder, several people.** Sync the same folder with several contacts (one *Sync a folder…* each): your device passes each one's changes on to the others, so everyone keeps the same copy.
 - **Who changed what.** The window shows **Recent changes**: who added, updated or deleted which file, and when. Everyone sees the changes made by the people the folder is shared with; the owner's (whoever started the sync) own files carry no timestamp. A contact can only report their own changes — only the owner's device passes on someone else's.
@@ -866,6 +868,7 @@ Full history: [airgap/RELEASE_NOTES.md](airgap/RELEASE_NOTES.md). Click the vers
 - [x] Only verified contacts can call or send files; quiet by default (no STUN until a contact needs it) (0.18.0)
 - [x] `./install.sh` for Linux; releases built and published by GitHub Actions, Android APK included (0.18.0–0.18.1)
 - [x] Screen sharing in calls; files, folders and shared folders in group chats (0.18.1)
+- [x] Shared folders sync folders too, empty ones included; Manage from *My shares* (0.18.2)
 
 **Done (v0.17)**
 

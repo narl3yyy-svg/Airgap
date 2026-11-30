@@ -10,6 +10,10 @@ verified by its hash), so sync works on every path chat works on.
 - **Conflicts** (both sides changed a file before they synced): both devices
   pick the same winner; the losing version is kept next to it as
   ``name (conflict <date> <device>).ext`` and synced too. Nothing is lost.
+- **Folders** are synced too, empty ones included (an entry with ``dir``):
+  a new folder is made on the other side, a deleted one is removed there once
+  nothing is left in it. Deleting a file never removes a folder that is still
+  synced, even if it's left empty.
 - **Deletes** propagate, but the file goes to ``.airgap-sync/trash`` on the
   other side (kept 30 days), never straight to oblivion. Deleting and
   editing at once keeps the edit.
@@ -110,6 +114,13 @@ def _is_junction(path: Path) -> bool:
     return bool(is_junction and is_junction(path))
 
 
+def _is_empty_dir(path: Path) -> bool:
+    try:
+        return not any(path.iterdir())
+    except OSError:
+        return False
+
+
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -160,16 +171,21 @@ def _clean_entry(raw: object) -> dict[str, Any] | None:
             return None
         vv[k] = v
     deleted = bool(raw.get("del"))
+    is_dir = raw.get("dir") is True  # a folder (kept even when it's empty)
     sha = str(raw.get("sha", ""))
     size = raw.get("size", 0)
     mtime = raw.get("mtime", 0)
-    if not deleted and (len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha)):
+    if is_dir:
+        sha, size, mtime = "", 0, 0
+    elif not deleted and (len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha)):
         return None
     if not isinstance(size, int) or not isinstance(mtime, int) or size < 0 or size > 2**50:
         return None
     entry: dict[str, Any] = {
         "sha": "" if deleted else sha, "size": size, "mtime": mtime, "vv": vv, "del": deleted,
     }
+    if is_dir:
+        entry["dir"] = True
     # Who made this version, and when (older versions send neither).
     at = raw.get("at")
     if _is_hash(raw.get("by")) and isinstance(at, int) and not isinstance(at, bool) and (
@@ -187,8 +203,11 @@ def _clean_activity(raw: object) -> dict[str, Any] | None:
         return None
     if not isinstance(at, int) or isinstance(at, bool) or at <= 0:
         return None
-    return {"path": rel, "by": raw["by"], "who": _clean_who(raw.get("who")), "at": at,
+    item = {"path": rel, "by": raw["by"], "who": _clean_who(raw.get("who")), "at": at,
             "action": raw["action"]}
+    if raw.get("dir") is True:
+        item["dir"] = True
+    return item
 
 
 @dataclass
@@ -278,7 +297,7 @@ class SyncMixin:
             index = self._index(sync.id) if sync.root else {}
             contact = self.trusted.get(sync.peer)
             out.append(sync.public({
-                "files": sum(1 for e in index.values() if not e["del"]),
+                "files": sum(1 for e in index.values() if not e["del"] and not e.get("dir")),
                 "pending": len(self._sync_wanted.get(sync.id, {}))
                 + len(self._sync_queue.get(sync.id, {})),
                 "peer_name": contact.name if contact else sync.peer[:8],
@@ -317,7 +336,8 @@ class SyncMixin:
         return out
 
     def _attribute(
-        self: MessagingBackend, sync: SyncFolder, rel: str, sha: str, deleted: bool
+        self: MessagingBackend, sync: SyncFolder, rel: str, sha: str, deleted: bool,
+        *, is_dir: bool = False,
     ) -> dict[str, Any]:
         """Who made this change we just found in the folder: on the owner's
         device a file may have arrived through its sync with another contact
@@ -327,7 +347,9 @@ class SyncMixin:
             if other.id == sync.id or not other.root or Path(other.root) != root:
                 continue
             entry = self._index(other.id).get(rel)
-            if entry and "by" in entry and entry["del"] == deleted and entry["sha"] == sha:
+            if entry and "by" in entry and entry["del"] == deleted and entry["sha"] == sha and (
+                bool(entry.get("dir")) == is_dir
+            ):
                 return {"by": entry["by"], "who": entry["who"], "at": entry["at"]}
         identity = self._identity_for_transport("tcp")
         return {"by": identity.hash_id, "who": _clean_who(identity.name), "at": int(time.time())}
@@ -340,8 +362,11 @@ class SyncMixin:
         if not by or by == sync.owner:
             return
         log_ = self._sync_activity.setdefault(sync.id, [])
-        log_.append({"path": rel, "by": by, "who": entry.get("who", ""),
-                     "at": entry.get("at") or int(time.time()), "action": action})
+        item = {"path": rel, "by": by, "who": entry.get("who", ""),
+                "at": entry.get("at") or int(time.time()), "action": action}
+        if entry.get("dir"):
+            item["dir"] = True
+        log_.append(item)
         del log_[:-MAX_ACTIVITY]
 
     def _sync_view(self: MessagingBackend, sid: str) -> dict[str, Any] | None:
@@ -513,6 +538,28 @@ class SyncMixin:
                 dirnames[:] = []
                 continue
             dirnames[:] = [d for d in dirnames if not (rel_dir == "." and d == META_DIR)]
+            for dname in list(dirnames):
+                full = Path(dirpath) / dname
+                rel = clean_rel(full.relative_to(root).as_posix())
+                if rel is None or full.is_symlink() or len(seen) >= MAX_FILES:
+                    dirnames.remove(dname)  # (never into a link or a bad name)
+                    continue
+                seen.add(rel)
+                entry = index.get(rel)
+                if entry and not entry["del"] and entry.get("dir"):
+                    continue
+                if rel in receiving and entry is None:
+                    continue
+                vv = dict(entry["vv"]) if entry else {}
+                vv[me] = vv.get(me, 0) + 1
+                new = {"sha": "", "size": 0, "mtime": 0, "vv": vv, "del": False, "dir": True,
+                       **self._attribute(sync, rel, "", False, is_dir=True)}
+                index[rel] = new
+                # Logged only when it's found empty, i.e. someone made a
+                # folder; one that just holds new files shows through them.
+                if not mine and new["by"] == me and _is_empty_dir(full):
+                    self._note_change(sync, rel, new, "added")
+                changed.add(rel)
             for fname in filenames:
                 full = Path(dirpath) / fname
                 rel = clean_rel(full.relative_to(root).as_posix())
@@ -551,7 +598,9 @@ class SyncMixin:
                 vv = dict(entry["vv"])
                 vv[me] = vv.get(me, 0) + 1
                 gone = {"sha": "", "size": 0, "mtime": 0, "vv": vv, "del": True,
-                        **self._attribute(sync, rel, "", True)}
+                        **self._attribute(sync, rel, "", True, is_dir=bool(entry.get("dir")))}
+                if entry.get("dir"):
+                    gone["dir"] = True
                 index[rel] = gone
                 if not mine and gone["by"] == me:
                     self._note_change(sync, rel, gone, "deleted")
@@ -647,6 +696,7 @@ class SyncMixin:
         index = self._index(sync.id)
         queue = self._sync_queue.setdefault(sync.id, {})
         changed = False
+        gone_dirs: list[str] = []
         for raw_rel, raw_entry in files.items():
             rel, theirs = clean_rel(raw_rel), _clean_entry(raw_entry)
             if rel is None or theirs is None:
@@ -664,17 +714,34 @@ class SyncMixin:
                 if order != 1:
                     continue
             # Theirs is newer (or won the conflict).
-            if ours and not ours["del"] and not theirs["del"] and ours["sha"] == theirs["sha"]:
+            same_kind = ours is not None and bool(ours.get("dir")) == bool(theirs.get("dir"))
+            if same_kind and ours and not ours["del"] and not theirs["del"] and (
+                ours["sha"] == theirs["sha"]
+            ):
                 ours["vv"] = _vv_merge(ours["vv"], theirs["vv"])
                 changed = True
+            elif theirs.get("dir") and not theirs["del"]:
+                # A folder: made here at once (it may stay empty).
+                made = await asyncio.to_thread(self._make_dir, sync, rel)
+                if made:
+                    if not (ours and not ours["del"]):
+                        self._note_change(sync, rel, theirs, "added")
+                    index[rel] = theirs
+                    changed = True
             elif theirs["del"]:
                 await asyncio.to_thread(self._move_to_trash, sync, rel)
                 if ours and not ours["del"]:
                     self._note_change(sync, rel, theirs, "deleted")
                 index[rel] = theirs
+                if theirs.get("dir"):
+                    gone_dirs.append(rel)
                 changed = True
             else:
                 queue[rel] = theirs
+        # Deleted folders once more, deepest first: a folder whose subfolders
+        # were deleted in the same batch is empty only now.
+        for rel in sorted(gone_dirs, key=lambda r: r.count("/"), reverse=True):
+            await asyncio.to_thread(self._move_to_trash, sync, rel)
         if changed:
             self._save_index(sync.id)
 
@@ -746,8 +813,34 @@ class SyncMixin:
                     return new_rel
         return None
 
+    def _make_dir(self: MessagingBackend, sync: SyncFolder, rel: str) -> bool:
+        target = inside_root(Path(sync.root), rel)
+        if target is None:
+            log.warning("Sync refused folder %s: it leads outside the synced folder", rel)
+            return False
+        if target.exists() and not target.is_dir():
+            return False  # (a file by that name here: left as it is)
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            log.warning("Sync could not make folder %s: %s", rel, exc)
+            return False
+        return True
+
+    def _kept_dir(self: MessagingBackend, sync: SyncFolder, rel: str) -> bool:
+        """A folder that is still synced (deleting a file in it keeps it)."""
+        entry = self._index(sync.id).get(rel)
+        return bool(entry and entry.get("dir") and not entry["del"])
+
     def _move_to_trash(self: MessagingBackend, sync: SyncFolder, rel: str) -> None:
         src = inside_root(Path(sync.root), rel)
+        if src is not None and src.is_dir() and not src.is_symlink():
+            # A deleted folder: removed if nothing is left in it (its files
+            # come with their own deletes; anything else here stays).
+            with contextlib.suppress(OSError):
+                if not any(src.iterdir()):
+                    src.rmdir()
+            return
         if src is None or not src.is_file():
             return
         dst = Path(sync.root) / META_DIR / "trash" / time.strftime("%Y-%m-%d") / rel
@@ -756,10 +849,13 @@ class SyncMixin:
             if dst.exists():
                 dst = dst.with_name(f"{dst.stem}-{secrets.token_hex(3)}{dst.suffix}")
             os.replace(src, dst)
-            # Remove folders the delete left empty (never the synced folder itself).
+            # Remove folders the delete left empty (never the synced folder
+            # itself, nor a folder that is still synced: it may be kept empty).
             parent = src.parent
             root = Path(sync.root)
             while parent != root and parent.is_dir() and not any(parent.iterdir()):
+                if self._kept_dir(sync, parent.relative_to(root).as_posix()):
+                    break
                 parent.rmdir()
                 parent = parent.parent
 

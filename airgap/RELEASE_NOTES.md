@@ -1,5 +1,25 @@
 # Airgap Release Notes
 
+## v0.18.2 (2026-11-30)
+
+### Shared folders: folders sync too
+- **The bug:** a folder made inside a shared folder (for example a blank
+  folder added on the phone) never reached the other devices: only files
+  were synced, so empty folders were left out.
+- **The fix:** folders are synced like files, empty ones included. A folder
+  made on any side appears on the others, and *Recent changes* shows
+  "added folder". Deleting a folder removes it on the other side once
+  nothing is left in it.
+- Deleting the last file in a folder no longer removes the folder on the
+  other side: it's still there on yours, so it stays.
+
+### Manage shared folders on the desktop
+- *Share files → My shares* has a **Manage** button next to each person a
+  folder is shared with (as on the phone): sync now, pause, resume, or stop.
+
+Install the update on every device that shares the folder; older versions
+don't sync folders.
+
 ## v0.18.1 (2026-11-30)
 
 ### Downloads
