@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The logo in white only, filling the icon: status bar and notifications. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="56"
+    android:viewportHeight="56">
+    <group android:translateX="-26" android:translateY="-26">
+    <path
+        android:pathData="M48,33 A21,21 0 0 0 48,75 M60,33 A21,21 0 0 1 60,75"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="6"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M48,43 A11,11 0 0 0 48,65 M60,43 A11,11 0 0 1 60,65"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M49.8,54 a4.2,4.2 0 1 0 8.4,0 a4.2,4.2 0 1 0 -8.4,0"
+        android:fillColor="#FFFFFFFF" />
+    </group>
+</vector>

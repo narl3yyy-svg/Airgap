@@ -1,0 +1,854 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#0c0e14" />
+<title>Airgap Chat</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='18 18 72 72'%3E%3Crect x='18' y='18' width='72' height='72' rx='16' fill='#070B12'/%3E%3Cpath d='M48,33 A21,21 0 0 0 48,75 M60,33 A21,21 0 0 1 60,75' fill='none' stroke='#38BDF8' stroke-width='8' stroke-opacity='.18' stroke-linecap='round'/%3E%3Cpath d='M48,33 A21,21 0 0 0 48,75 M60,33 A21,21 0 0 1 60,75' fill='none' stroke='#38BDF8' stroke-width='4.2' stroke-linecap='round'/%3E%3Cpath d='M48,43 A11,11 0 0 0 48,65 M60,43 A11,11 0 0 1 60,65' fill='none' stroke='#7DD3FC' stroke-width='3.4' stroke-linecap='round'/%3E%3Ccircle cx='54' cy='54' r='3.4' fill='#E0F2FE'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+<div class="app" id="app">
+<div class="wifi-signin hidden" id="wifi-signin" role="status">This Wi-Fi needs you to sign in before anything reaches the internet. <button type="button" id="btn-wifi-signin">Sign in</button></div>
+<!-- Sidebar -->
+<aside class="sidebar" id="sidebar">
+<div class="header-clock-row" id="header-clock-row">
+<button class="icon-btn clock-settings" id="btn-settings" type="button" title="Settings" aria-label="Settings">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>
+</button>
+<time id="header-clock" class="header-clock hidden">—</time>
+</div>
+<div class="sidebar-header hidden" id="sidebar-header">
+<div class="conn-warning" id="connection-status" role="status"></div>
+</div>
+<div class="me-card" id="me-card">
+<div class="avatar me-avatar" id="me-avatar">?</div>
+<div class="me-info">
+<div class="me-name" id="me-name">Loading…</div>
+<div class="me-hash" id="me-hash">—</div>
+<div class="me-hash me-onion hidden" id="me-onion" role="button" tabindex="0" title="Your Tor address — click to copy"></div>
+</div>
+</div>
+<div class="search-wrap">
+<svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+<input type="search" id="peer-search" placeholder="Search peers…" autocomplete="off" />
+</div>
+<div class="sidebar-actions announce-actions">
+<button class="action-btn primary-action" id="btn-pair" title="Pair with someone nearby (QR code, link or NFC tap)">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 17h4v4"/></svg>
+          Pair
+</button>
+<button class="action-btn" id="btn-add-contact" title="Add contact manually by hash ID">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>
+          Add Contact
+</button>
+<button class="action-btn" id="btn-announce-tcp" title="Announce on TCP/LAN">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>
+          Announce TCP
+</button>
+<button class="action-btn" id="btn-announce-serial" title="Announce on serial/RF">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20v-6M6 20V10M18 20V4"/></svg>
+          Announce Serial
+</button>
+</div>
+<div class="sidebar-tabs">
+<button type="button" class="peer-tab active" data-tab="discovered">Discovered</button>
+<button type="button" class="peer-tab" data-tab="trusted">Trusted</button>
+<button type="button" class="peer-tab" data-tab="groups">Groups</button>
+</div>
+<div class="contacts-label" id="contacts-label">Discovered Peers</div>
+<nav class="contacts drop-zone" id="contacts" aria-label="Contacts"></nav>
+<div class="drop-overlay hidden" id="drop-overlay">Drop files to send to peer</div>
+</aside>
+<div class="sidebar-backdrop hidden" id="sidebar-backdrop" aria-hidden="true"></div>
+<!-- Main chat -->
+<main class="chat" id="chat-panel">
+<div class="chat-empty" id="chat-empty">
+<header class="mobile-topbar mobile-only" id="mobile-topbar">
+<button class="icon-btn" id="btn-menu" type="button" title="Contacts &amp; peers" aria-label="Open contacts">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+</button>
+<div class="mobile-topbar-title">Airgap</div>
+</header>
+<div class="chat-empty-body">
+<div class="empty-illustration">
+<svg viewBox="0 0 120 120" fill="none"><circle cx="60" cy="60" r="50" stroke="currentColor" stroke-width="1.5" opacity=".2"/><path d="M35 55c0-14 11-25 25-25s25 11 25 25" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity=".4"/><circle cx="45" cy="58" r="3" fill="currentColor" opacity=".5"/><circle cx="75" cy="58" r="3" fill="currentColor" opacity=".5"/><path d="M48 72c4 6 20 6 24 0" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity=".4"/></svg>
+</div>
+<h2>Welcome to Airgap</h2>
+<p>Select a peer from the sidebar or click <strong>Announce</strong> to discover devices on your network.</p>
+<p class="hint">All messages are end-to-end encrypted.</p>
+<p class="hint mobile-only">Select a peer below to start chatting. Settings: the cog next to the clock.</p>
+</div>
+</div>
+<div class="chat-active hidden" id="chat-active">
+<div class="chat-drop-overlay hidden" id="chat-drop-overlay" aria-hidden="true"><div class="chat-drop-card"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg><span id="chat-drop-label">Drop to send</span></div></div>
+<header class="chat-header">
+<button class="icon-btn mobile-only" id="btn-back" aria-label="Back">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+</button>
+<div class="avatar peer-avatar" id="peer-avatar">?</div>
+<div class="chat-header-info">
+<div class="chat-peer-name-row">
+<div class="chat-peer-name" id="chat-peer-name">Peer</div>
+<button type="button" class="verified-mark hidden" id="chat-peer-verified"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path class="tick" d="m9 12 2 2 4-4"/></svg></button>
+</div>
+<div class="chat-peer-status" id="chat-peer-status">
+<span class="status-dot"></span>
+<span id="chat-peer-transport" class="transport-badge header-badge hidden" aria-hidden="true"></span>
+<span id="chat-peer-meta">Connecting…</span>
+</div>
+</div>
+<div class="chat-header-actions">
+<button class="icon-btn" id="btn-call-voice" type="button" title="Voice call (end-to-end encrypted)" aria-label="Voice call">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+</button>
+<button class="icon-btn" id="btn-call-video" type="button" title="Video call (end-to-end encrypted)" aria-label="Video call">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m23 7-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+</button>
+<button class="icon-btn" id="btn-chat-search" type="button" title="Search this chat (Ctrl+F)" aria-label="Search this chat" aria-expanded="false">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+</button>
+</div>
+</header>
+<div class="chat-search hidden" id="chat-search" role="search">
+<svg class="chat-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+<input type="search" id="chat-search-input" placeholder="Search this chat…" autocomplete="off" spellcheck="false" aria-label="Search messages in this chat" />
+<span class="chat-search-count" id="chat-search-count" aria-live="polite"></span>
+<button type="button" class="icon-btn small" id="chat-search-prev" title="Older match (Enter)" aria-label="Older match"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m18 15-6-6-6 6"/></svg></button>
+<button type="button" class="icon-btn small" id="chat-search-next" title="Newer match (Shift+Enter)" aria-label="Newer match"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg></button>
+<button type="button" class="icon-btn small" id="chat-search-close" title="Close search (Esc)" aria-label="Close search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+</div>
+<div class="select-bar" id="select-bar">
+<button type="button" class="icon-btn" id="select-cancel" aria-label="Stop selecting"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+<span class="select-count" id="select-count">0 selected</span>
+<span class="spacer"></span>
+<button type="button" class="action-btn secondary small" id="select-copy">Copy</button>
+<button type="button" class="action-btn danger-btn small" id="select-delete">Delete</button>
+</div>
+<div class="messages" id="messages" role="log" aria-live="polite"></div>
+<footer class="composer">
+<div class="composer-inner">
+<textarea id="msg-input" rows="1" placeholder="Message…" enterkeyhint="enter" disabled></textarea>
+<div class="composer-tools">
+<button class="icon-btn" id="btn-share-folder" type="button" title="Share folder (E2EE)" aria-label="Share folder">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+</button>
+<button class="icon-btn" id="btn-send-folder-peer" type="button" title="Send folder" aria-label="Send folder">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2z"/><path d="M12 11v6M9 14h6"/></svg>
+</button>
+<button class="icon-btn" id="btn-file" type="button" title="Send file" aria-label="Send file">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+</button>
+<input type="file" id="file-input" class="hidden" multiple />
+</div>
+<button class="send-btn" id="send-btn" disabled aria-label="Send">
+<svg viewBox="0 0 24 24" fill="currentColor"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>
+</button>
+</div>
+</footer>
+</div>
+</main>
+<!-- Settings window -->
+<div class="settings-window hidden" id="settings-window" aria-hidden="true">
+<div class="settings-window-overlay" id="settings-window-overlay"></div>
+<div class="settings-window-panel">
+<header class="settings-window-header">
+<h3>Settings</h3>
+<button class="icon-btn" id="btn-close-settings" aria-label="Close">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+</button>
+</header>
+<nav class="settings-tabs" role="tablist">
+<button type="button" class="settings-tab active" data-tab="general">General</button>
+<button type="button" class="settings-tab" data-tab="privacy">Privacy</button>
+<button type="button" class="settings-tab" data-tab="network">Network</button>
+<button type="button" class="settings-tab" data-tab="serial">Serial</button>
+<button type="button" class="settings-tab" data-tab="folders">Folders</button>
+<button type="button" class="settings-tab" data-tab="clock">Clock</button>
+<button type="button" class="settings-tab" data-tab="advanced">Advanced</button>
+</nav>
+<form id="settings-form" class="settings-window-body">
+<div class="settings-panel active" data-panel="general">
+<label class="field">
+<span>Display name</span>
+<input type="text" id="set-name" maxlength="64" required />
+</label>
+<label class="field">
+<span>Keep messages</span>
+<select id="set-retention">
+<option value="1d">1 day</option>
+<option value="1m">1 month</option>
+<option value="1y">1 year</option>
+<option value="forever">Forever</option>
+<option value="restart">Until restart</option>
+</select>
+</label>
+<label class="field checkbox-field">
+<input type="checkbox" id="set-shrink-photos" />
+<span>Shrink photos before sending</span>
+</label>
+<small class="field-hint">For JPEG, WebP and HEIC photos. PNG screenshots and GIFs are always sent as they are.</small>
+<label class="field">
+<span>Download automatically up to</span>
+<select id="set-auto-download">
+<option value="0">Ask for every file</option>
+<option value="100">100 MB</option>
+<option value="1024">1 GB</option>
+<option value="5120">5 GB</option>
+<option value="1048576">Any size</option>
+</select>
+<small>Received files larger than this wait in the chat until you tap Download (or ✕ to decline), so a huge file doesn't fill your storage or data plan by itself.</small>
+</label>
+<label class="field">
+<span>Over the serial radio, up to</span>
+<select id="set-auto-download-radio">
+<option value="0">Ask for every file</option>
+<option value="1">1 MB</option>
+<option value="1024">1 GB</option>
+<option value="1048576">Any size</option>
+</select>
+<small>The radio moves a few KB per second: a 1 MB photo takes about 5 minutes at 57600 baud.</small>
+</label>
+</div>
+<div class="settings-panel" data-panel="privacy">
+<p class="hint">Your keys, contacts, chats and settings are stored encrypted on this device. On Android the key is kept by the phone's secure hardware (Keystore), so a copy of the app's files is useless anywhere else.</p>
+<p class="hint">Only verified contacts can call you, send you files, share folders or sync one with you; others can chat until you verify them. Paired in person (QR code or NFC tap) = verified. For anyone else, open their chat, tap the shield next to their name and compare the numbers.</p>
+<fieldset class="settings-group hidden" id="phone-privacy">
+<legend>This phone</legend>
+<label class="field checkbox-field">
+<input type="checkbox" id="set-app-lock" />
+<span>App lock</span>
+</label>
+<small class="field-hint" id="app-lock-hint">Ask for your fingerprint, face or screen lock when Airgap is opened, and after 30 seconds away. Messages and calls still arrive while it's locked.</small>
+<label class="field checkbox-field">
+<input type="checkbox" id="set-private-notifications" />
+<span>Hide message content on the lock screen</span>
+</label>
+<small class="field-hint">A locked phone then shows only "Airgap — New message", and calls ring without the caller's name instead of opening over the lock screen. Once unlocked, notifications show who wrote and what.</small>
+</fieldset>
+<fieldset class="settings-group" id="backup-settings">
+<legend>Backup</legend>
+<p class="hint">One file with your identity, contacts, chats, groups and settings, locked with a password. Keep it safe: with the file and the password, someone could become you. Received files and shared folders are not included.</p>
+<div class="field-row">
+<label class="field grow"><span>Backup password (8+ characters)</span><input type="password" id="backup-password" autocomplete="new-password" /></label>
+<label class="field grow"><span>Repeat it</span><input type="password" id="backup-password2" autocomplete="new-password" /></label>
+</div>
+<div class="modal-actions backup-actions">
+<button type="button" class="action-btn" id="btn-backup-create">Create backup</button>
+<button type="button" class="action-btn secondary" id="btn-backup-restore">Restore from backup…</button>
+</div>
+</fieldset>
+</div>
+<div class="settings-panel" data-panel="network">
+<p class="hint">Nothing to set up: Airgap finds the best route to your contacts by itself, with no servers in between. It stays quiet — it only talks to your trusted contacts, and only reaches out across the internet when you send them something or they send you something.</p>
+<fieldset class="net-settings">
+<legend>Over the internet</legend>
+<label class="field checkbox-field">
+<input type="checkbox" id="set-direct-internet" />
+<span>Direct internet connections</span>
+</label>
+<small class="field-hint">Connect phone to phone across networks, no port forwarding. Your contacts (and the STUN server) see your IP. Off = same Wi-Fi or VPN only.</small>
+<label class="field">
+<span>STUN servers</span>
+<input type="text" id="set-stun-servers" placeholder="Default: Google and Cloudflare" autocomplete="off" spellcheck="false" />
+<small>Leave empty for the defaults. Otherwise <code>host:port</code>, separated by commas. Only asked when a contact connects.</small>
+</label>
+<label class="field checkbox-field">
+<input type="checkbox" id="set-tor-enabled" />
+<span>Find contacts on other networks (Tor)</span>
+</label>
+<small class="field-hint">Lets contacts on other networks find you, with no server. Only addresses go over Tor — never messages, files or calls. Both of you need it on. <span class="pc-only not-desktop">On a computer, <code>run.bat web</code> (Windows) or <code>./run.sh web</code> (macOS, Linux) offers to download Tor the first time (or install Tor Browser, or <code>brew install tor</code> / <code>sudo apt install tor</code>).</span><span class="desktop-only">Built into the desktop app.</span><span class="android-only">Built into this app.</span></small>
+<div class="net-status" id="tor-status" aria-live="polite"></div>
+</fieldset>
+<fieldset class="net-settings">
+<legend>Same Wi-Fi / VPN</legend>
+<label class="field">
+<span>Network interface / IP</span>
+<select id="set-lan-ip"></select>
+<small>Which of your addresses to advertise. "Auto" is right unless you have several networks.</small>
+</label>
+<small class="field-hint">Devices are only found by hand: press Announce (or Find by IP) and, for the next 10 minutes, devices on your Wi-Fi or VPN that also pressed Announce can see your name and ID. Airgap never scans or announces by itself.</small>
+</fieldset>
+<button type="button" class="action-btn" id="btn-network-viz">Network map</button>
+<details class="edit-advanced">
+<summary>More network options (ports, Tor program)</summary>
+<label class="field">
+<span>Web UI port (HTTPS)</span>
+<input type="number" id="set-web-port" min="1024" max="65535" />
+<small>Default 9876 — the local page this app shows. Restart required.</small>
+</label>
+<label class="field">
+<span>TCP peer port</span>
+<input type="number" id="set-tcp-port" min="1024" max="65535" />
+<small>Default 7825 — where contacts connect. Use the same on every device. Restart required. Direct internet connections use UDP on this port + 3 to + 6 (7828–7831). Airgap always uses exactly these ports: no port forwarding or router setup is needed.</small>
+</label>
+<label class="field">
+<span>UDP discovery port</span>
+<input type="number" id="set-discovery-port" min="1024" max="65535" />
+<small>Default 7826 — finding devices on the LAN/VPN. Use the same on every device. Restart required.</small>
+</label>
+<label class="field pc-only">
+<span>Tor program (PC only, optional)</span>
+<input type="text" id="set-tor-path" placeholder="Found automatically (Tor Browser, Tor Expert Bundle, tor on PATH) — or paste the path of tor / tor.exe or its folder" spellcheck="false" />
+<small>Full path to tor.exe if it's somewhere unusual, e.g. <code>C:\Tor\tor\tor.exe</code>.</small>
+</label>
+</details>
+</div>
+<div class="settings-panel" data-panel="serial">
+<label class="field checkbox-field">
+<input type="checkbox" id="set-enable-serial" />
+<span>Enable serial transport</span>
+</label>
+<label class="field">
+<span>Serial port</span>
+<div class="field-row">
+<select id="set-serial-port" class="grow"></select>
+<button type="button" class="icon-btn" id="btn-serial-refresh" title="Look for adapters again" aria-label="Refresh the device list">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+</button>
+<button type="button" class="icon-btn hidden" id="btn-serial-forget" title="Forget the saved adapter (use whichever is plugged in)" aria-label="Forget the saved adapter">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
+</button>
+</div>
+<div class="net-status" id="serial-link-status" aria-live="polite"></div>
+<small id="set-serial-hint">Arch: <code>sudo usermod -aG uucp $USER</code> then log out/in. Both sides need serial on with the same baud rate.</small>
+</label>
+<label class="field">
+<span>Baud rate</span>
+<select id="set-serial-baud"></select>
+</label>
+</div>
+<div class="settings-panel" data-panel="folders">
+<label class="field">
+<span>Incoming files folder</span>
+<div class="folder-row">
+<input type="text" id="set-incoming" placeholder="Downloads/Airgap/Incoming (Android) or ~/.airgap/transfers/incoming" readonly />
+<button type="button" class="action-btn small" data-browse="set-incoming">Browse</button>
+<button type="button" class="action-btn small danger" data-folder-delete="set-incoming" title="Delete folder on device">Delete</button>
+</div>
+</label>
+<label class="field">
+<span>Default shared folder</span>
+<div class="folder-row">
+<input type="text" id="set-shared" placeholder="Downloads/Airgap/Shared (Android) or ~/.airgap/shared" readonly />
+<button type="button" class="action-btn small" data-browse="set-shared">Browse</button>
+<button type="button" class="action-btn small danger" data-folder-delete="set-shared" title="Delete folder on device">Delete</button>
+</div>
+</label>
+</div>
+<div class="settings-panel" data-panel="clock">
+<label class="field checkbox-field">
+<input type="checkbox" id="set-show-clock" checked />
+<span>Show clock at top of sidebar</span>
+</label>
+<label class="field">
+<span>Timezone</span>
+<select id="set-timezone"></select>
+</label>
+<label class="field">
+<span>Clock source</span>
+<select id="set-clock-source">
+<option value="system">This machine (local)</option>
+<option value="ntp">NTP server (online)</option>
+</select>
+</label>
+<label class="field" id="ntp-server-field">
+<span>NTP server</span>
+<input type="text" id="set-ntp-server" placeholder="pool.ntp.org" />
+<small>Used when clock source is NTP</small>
+</label>
+</div>
+<div class="settings-panel" data-panel="advanced">
+<section class="drawer-section hidden" id="tor-new-address-section">
+<h4>Tor address</h4>
+<p class="hint">If your Tor address got around more than you wanted. Connected contacts get the new one at once; anyone else needs it again.</p>
+<button type="button" class="action-btn small" id="tor-new-address">New Tor address</button>
+</section>
+<section class="drawer-section">
+<h4>Your Identities</h4>
+<div id="identities"></div>
+</section>
+<section class="drawer-section">
+<h4>Activity</h4>
+<div class="activity-log" id="activity-log"></div>
+</section>
+<button type="button" class="action-btn danger-btn" id="btn-restart">Restart Airgap</button>
+</div>
+<footer class="settings-window-footer">
+<button type="submit" class="action-btn save-btn">Save settings</button>
+</footer>
+</form>
+</div>
+</div>
+<!-- First-run setup -->
+<div class="setup-overlay hidden" id="setup-overlay">
+<div class="setup-card">
+<div class="setup-icon"><svg class="app-mark" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72"><rect x="18" y="18" width="72" height="72" rx="16" fill="#070B12"/><path d="M48,33 A21,21 0 0 0 48,75 M60,33 A21,21 0 0 1 60,75" fill="none" stroke="#38BDF8" stroke-width="8" stroke-opacity=".18" stroke-linecap="round"/><path d="M48,33 A21,21 0 0 0 48,75 M60,33 A21,21 0 0 1 60,75" fill="none" stroke="#38BDF8" stroke-width="4.2" stroke-linecap="round"/><path d="M48,43 A11,11 0 0 0 48,65 M60,43 A11,11 0 0 1 60,65" fill="none" stroke="#7DD3FC" stroke-width="3.4" stroke-linecap="round"/><circle cx="54" cy="54" r="3.4" fill="#E0F2FE"/></svg></div>
+<h2>Welcome to Airgap</h2>
+<p class="setup-lead">Configure your node for secure peer-to-peer chat and file transfer.</p>
+<form id="setup-form" class="settings-form">
+<label class="field">
+<span>Your display name</span>
+<input type="text" id="setup-name" maxlength="64" required placeholder="e.g. archlinux" />
+</label>
+<label class="field">
+<span>HTTPS port (localhost)</span>
+<input type="number" id="setup-web-port" value="9876" min="1024" max="65535" />
+</label>
+<label class="field">
+<span>Keep messages</span>
+<select id="setup-retention">
+<option value="1d">1 day</option>
+<option value="1m" selected>1 month</option>
+<option value="1y">1 year</option>
+<option value="forever">Forever</option>
+<option value="restart">Until restart</option>
+</select>
+</label>
+<label class="field">
+<span>Incoming files folder</span>
+<div class="folder-row">
+<input type="text" id="setup-incoming" placeholder="Default: ~/.airgap/transfers/incoming" readonly />
+<button type="button" class="action-btn small" data-browse="setup-incoming">Browse</button>
+</div>
+</label>
+<label class="field">
+<span>Default shared folder</span>
+<div class="folder-row">
+<input type="text" id="setup-shared" placeholder="Default: ~/.airgap/shared" readonly />
+<button type="button" class="action-btn small" data-browse="setup-shared">Browse</button>
+</div>
+</label>
+<label class="field">
+<span>Network interface / IP</span>
+<select id="setup-lan-ip"></select>
+</label>
+<button type="submit" class="action-btn save-btn">Get started</button>
+</form>
+<button type="button" class="action-btn secondary setup-restore" id="setup-restore">Moving from another device? Restore a backup</button>
+<p class="setup-foot">🔒 Localhost HTTPS only · E2EE · GPL v3</p>
+</div>
+</div>
+<footer class="status-bar" id="status-bar">
+<div class="stat-item" id="stat-cpu">
+<span class="stat-label">CPU</span>
+<span class="stat-value">—</span>
+</div>
+<div class="stat-item" id="stat-temp">
+<span class="stat-label">Temp</span>
+<span class="stat-value">—</span>
+</div>
+<div class="stat-item hidden" id="stat-clock" aria-hidden="true"></div>
+<div class="stat-item stat-version clickable" id="stat-version" title="Release notes">v—</div>
+</footer>
+<div class="modal-overlay" id="folder-modal">
+<div class="modal-card">
+<h3>Choose folder</h3>
+<div class="folder-crumb" id="folder-crumb"></div>
+<div id="folder-list"></div>
+<div class="modal-actions">
+<button type="button" class="action-btn" id="folder-select">Select</button>
+<button type="button" class="action-btn secondary" id="folder-cancel">Cancel</button>
+</div>
+</div>
+</div>
+<div class="modal-overlay" id="network-modal">
+<div class="modal-card wide">
+<h3>Network map</h3>
+<p class="hint">Your node (center) and discovered/trusted peers. Solid lines are active encrypted links; dashed lines are discovered only.</p>
+<div class="network-legend" aria-hidden="false">
+<span class="legend-self">You</span>
+<span class="legend-trusted">Trusted</span>
+<span class="legend-discovered">Discovered</span>
+<span class="legend-link">Active link</span>
+</div>
+<canvas id="network-canvas" width="640" height="360" class="network-canvas"></canvas>
+<div class="modal-actions">
+<button type="button" class="action-btn" id="network-refresh">Refresh</button>
+<button type="button" class="action-btn secondary" id="network-close">Close</button>
+</div>
+</div>
+</div>
+<div class="modal-overlay" id="media-lightbox" aria-hidden="true">
+<div class="media-lightbox-panel">
+<button type="button" class="media-lightbox-close" id="media-lightbox-close" aria-label="Close">&times;</button>
+<div class="media-lightbox-toolbar">
+<button type="button" class="media-zoom-btn" id="media-zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
+<span class="media-zoom-level" id="media-zoom-level">100%</span>
+<button type="button" class="media-zoom-btn" id="media-zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+<button type="button" class="media-zoom-btn" id="media-zoom-reset" title="Reset zoom" aria-label="Reset zoom">Reset</button>
+</div>
+<div id="media-lightbox-body" class="media-lightbox-body"></div>
+<a class="file-download media-lightbox-download" id="media-lightbox-download" href="#" download>Download</a>
+</div>
+</div>
+<div class="modal-overlay" id="share-modal">
+<div class="modal-card wide">
+<h3>Share files (end-to-end encrypted)</h3>
+<div class="share-tabs" role="tablist">
+<button type="button" class="share-tab active" data-share-tab="new" role="tab">Share</button>
+<button type="button" class="share-tab" data-share-tab="incoming" role="tab">Shared with me <span id="share-incoming-count" class="share-count hidden"></span></button>
+<button type="button" class="share-tab" data-share-tab="mine" role="tab">My shares <span id="share-mine-count" class="share-count hidden"></span></button>
+</div>
+<div class="share-panel" data-share-panel="new">
+<div class="field">
+<span class="field-label">What to share</span>
+<div class="share-kind">
+<label><input type="radio" name="share-kind" value="folder" checked /> A folder</label>
+<label><input type="radio" name="share-kind" value="files" /> Files</label>
+</div>
+</div>
+<div class="field" id="share-folder-field">
+<div class="field-row">
+<input type="text" id="share-folder" placeholder="Your default shared folder" readonly />
+<button type="button" class="action-btn small" data-browse="share-folder">Choose folder</button>
+</div>
+<small>Recipients can browse this folder and download from it; nothing else on your device.</small>
+</div>
+<div class="field hidden" id="share-files-field">
+<input type="file" id="share-files" multiple />
+<small id="share-files-hint">Pick one or more files. A private copy is shared, so you can move or edit the originals.</small>
+</div>
+<div class="field">
+<span class="field-label">Share with</span>
+<select id="share-group">
+<option value="">Pick contacts below…</option>
+</select>
+<div id="share-recipients" class="share-recipients"></div>
+<small>Contacts who aren't connected now get it automatically the next time they are. For a group, every member who is your contact gets it.</small>
+</div>
+<label class="field"><span>Name (optional)</span>
+<input type="text" id="share-label" maxlength="128" placeholder="e.g. Holiday photos" autocomplete="off" />
+</label>
+<div class="field-row">
+<label class="field grow"><span>Available for</span>
+<select id="share-ttl">
+<option value="1h">1 hour</option>
+<option value="1d" selected>1 day</option>
+<option value="1w">1 week</option>
+<option value="5m">5 minutes</option>
+<option value="forever">Until I remove it</option>
+</select>
+</label>
+<label class="field grow"><span>Downloads per person</span>
+<select id="share-download-limit">
+<option value="unlimited" selected>Unlimited</option>
+<option value="1">1</option>
+<option value="2">2</option>
+<option value="5">5</option>
+<option value="10">10</option>
+<option value="25">25</option>
+</select>
+</label>
+</div>
+<label class="field"><span>Password (optional)</span>
+<input type="password" id="share-password" maxlength="256" autocomplete="new-password" placeholder="Leave empty for none" />
+<small>Recipients must type it to open the share. Tell them another way (in person, a call). It only travels inside the encrypted connection; 5 wrong tries lock the share for 10 minutes.</small>
+</label>
+<button type="button" class="action-btn" id="share-submit">Share</button>
+</div>
+<div class="share-panel hidden" data-share-panel="incoming">
+<div id="share-incoming-list" class="share-grants-list"></div>
+<div id="share-password-row" class="field-row hidden">
+<input type="password" id="share-open-password" placeholder="Password for this share" autocomplete="off" />
+<button type="button" class="action-btn small" id="share-open-submit">Open</button>
+</div>
+<div id="share-entries" class="share-entries"></div>
+</div>
+<div class="share-panel hidden" data-share-panel="mine">
+<div id="share-mine-list" class="share-grants-list"></div>
+</div>
+<div class="modal-actions">
+<button type="button" class="action-btn secondary" id="share-close">Close</button>
+</div>
+</div>
+</div>
+<div class="modal-overlay" id="group-modal" aria-hidden="true">
+<div class="modal-card">
+<h3 id="group-modal-title">New group</h3>
+<label class="field"><span>Group name</span>
+<input type="text" id="group-name" maxlength="64" placeholder="e.g. Family" autocomplete="off" />
+</label>
+<div class="group-members-label" id="group-members-label">Members</div>
+<div class="group-member-list" id="group-member-list"></div>
+<p class="hint" id="group-hint">Pick trusted contacts. Messages are end-to-end encrypted to each member; members who aren't each other's contacts still see every message (you pass them on).</p>
+<div class="modal-actions">
+<button type="button" class="action-btn secondary danger-text hidden" id="group-leave">Leave group</button>
+<button type="button" class="action-btn secondary" id="group-cancel">Cancel</button>
+<button type="button" class="action-btn" id="group-save">Create</button>
+</div>
+</div>
+</div>
+<div class="modal-overlay" id="request-modal" aria-hidden="true">
+<div class="modal-card">
+<h3>Contact request</h3>
+<p id="request-text"></p>
+<p class="hint">Accept to add them to Trusted so you can message and call each other.</p>
+<p class="hint" id="request-hash"></p>
+<div class="modal-actions">
+<button type="button" class="action-btn secondary" id="request-decline">Not now</button>
+<button type="button" class="action-btn" id="request-accept">Accept</button>
+</div>
+</div>
+</div>
+<div class="modal-overlay" id="release-modal">
+<div class="modal-card wide">
+<h3>Release Notes</h3>
+<pre class="release-notes" id="release-notes-body"></pre>
+<button type="button" class="action-btn" id="release-close">Close</button>
+</div>
+</div>
+<div class="modal-overlay" id="add-contact-modal" aria-hidden="true">
+<div class="modal-card">
+<h3>Add contact</h3>
+<section class="find-ip">
+<h4>Find a device by IP</h4>
+<p class="hint">Works over WireGuard/VPN and LAN. Airgap must be open on the other device; it will appear under <strong>Discovered</strong>, ready to trust.</p>
+<div class="field-row">
+<label class="field grow"><span>IP address or hostname</span>
+<input type="text" id="find-ip-input" placeholder="e.g. 10.0.100.5" autocomplete="off" spellcheck="false" inputmode="decimal" />
+</label>
+<button type="button" class="action-btn" id="find-ip-btn">Find</button>
+</div>
+</section>
+<h4 class="drawer-subhead">Or enter their details</h4>
+<p class="hint">Their 32-character hash ID is shown under their name in Airgap.</p>
+<label class="field"><span>Hash ID</span>
+<input type="text" id="add-contact-hash" placeholder="32 hex characters" autocomplete="off" spellcheck="false" />
+</label>
+<label class="field"><span>Tor address (optional)</span>
+<input type="text" id="add-contact-onion" placeholder="56 characters ending in .onion" autocomplete="off" spellcheck="false" autocapitalize="off" />
+<small>Lets you reach them on another network before you've ever been on the same one. They copy it from the top of their contact list (under their hash ID) and must add you too.</small>
+</label>
+<label class="field"><span>Display name</span>
+<input type="text" id="add-contact-name" placeholder="Peer name" />
+</label>
+<label class="field"><span>Transport</span>
+<select id="add-contact-transport">
+<option value="tcp" selected>TCP / LAN</option>
+<option value="serial">Serial / RF</option>
+</select>
+</label>
+<label class="field"><span>Address — LAN or VPN IP (optional)</span>
+<input type="text" id="add-contact-host" placeholder="e.g. 10.0.100.5" />
+</label>
+<label class="field"><span>LAN TCP port</span>
+<input type="number" id="add-contact-port" value="7825" min="1" max="65535" />
+</label>
+<div class="modal-actions">
+<button type="button" class="action-btn secondary" id="add-contact-cancel">Cancel</button>
+<button type="button" class="action-btn" id="add-contact-save">Add &amp; trust</button>
+</div>
+</div>
+</div>
+<div class="modal-overlay" id="pair-modal" aria-hidden="true">
+<div class="modal-card wide pair-card">
+<h3>Pair with someone</h3>
+<p class="hint">Pairing exchanges identity keys directly between your devices — no server, phone number or account involved.</p>
+<div class="pair-grid">
+<section class="pair-section">
+<h4>Your pairing code</h4>
+<div class="pair-qr" id="pair-qr" aria-label="Your pairing QR code"></div>
+<p class="hint" id="pair-qr-hint">Let the other person scan this. Valid for 15 minutes, works once.</p>
+<div class="modal-actions pair-actions">
+<button type="button" class="action-btn small" id="pair-copy">Copy link</button>
+<button type="button" class="action-btn small hidden" id="pair-share">Share…</button>
+<button type="button" class="action-btn small secondary" id="pair-refresh">New code</button>
+</div>
+<p class="pair-fingerprint">Your ID: <code id="pair-my-hash">—</code></p>
+</section>
+<section class="pair-section">
+<h4>Add someone</h4>
+<div class="pair-buttons">
+<button type="button" class="action-btn hidden" id="pair-scan">Scan their QR code</button>
+<button type="button" class="action-btn hidden" id="pair-nfc">Open NFC settings</button>
+</div>
+<p class="pair-nfc-status hidden" id="pair-nfc-status"></p>
+<label class="field"><span>…or paste their pairing link</span>
+<textarea id="pair-code-input" rows="3" placeholder="airgap://pair#…" spellcheck="false" autocomplete="off"></textarea>
+</label>
+<div class="modal-actions">
+<button type="button" class="action-btn" id="pair-import">Pair</button>
+</div>
+<video id="pair-camera" class="pair-camera hidden" playsinline muted></video>
+</section>
+</div>
+<div class="modal-actions">
+<button type="button" class="action-btn secondary" id="pair-close">Close</button>
+</div>
+</div>
+</div>
+<div class="modal-overlay" id="edit-contact-modal" aria-hidden="true">
+<div class="modal-card">
+<h3>Edit contact</h3>
+<label class="field"><span>Name (only you see this)</span>
+<input type="text" id="edit-contact-name" maxlength="64" autocomplete="off" />
+</label>
+<div class="field-row">
+<label class="field grow"><span>Address — LAN or VPN IP / hostname</span>
+<input type="text" id="edit-contact-host" placeholder="e.g. 10.0.100.5 (WireGuard) or 192.168.1.20" autocomplete="off" spellcheck="false" />
+</label>
+<label class="field port"><span>Port</span>
+<input type="number" id="edit-contact-port" min="1" max="65535" value="7825" />
+</label>
+</div>
+<p class="hint" id="edit-contact-alts"></p>
+<label class="field"><span>Tor address</span>
+<input type="text" id="edit-contact-onion" placeholder="Learnt automatically, or paste theirs (…onion)" autocomplete="off" spellcheck="false" autocapitalize="off" />
+</label>
+<div class="contact-check">
+<button type="button" class="action-btn small" id="edit-contact-check">Check connection</button>
+<div id="edit-contact-check-result" class="contact-check-result hidden" aria-live="polite"></div>
+</div>
+<div class="contact-verify">
+<span class="verified-mark static" id="edit-contact-verified"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path class="tick" d="m9 12 2 2 4-4"/></svg></span>
+<span id="edit-contact-verify-text">Not verified yet</span>
+<button type="button" class="action-btn small" id="edit-contact-verify">Verify…</button>
+</div>
+<div class="modal-actions">
+<button type="button" class="action-btn small danger" id="edit-contact-delete">Delete</button>
+<span class="spacer"></span>
+<button type="button" class="action-btn secondary" id="edit-contact-cancel">Cancel</button>
+<button type="button" class="action-btn" id="edit-contact-save">Save</button>
+</div>
+</div>
+</div>
+<div class="modal-overlay" id="verify-modal" aria-hidden="true">
+<div class="modal-card verify-card">
+<h3>Verify <span id="verify-name">contact</span></h3>
+<p class="verify-status" id="verify-status"></p>
+<div class="pair-qr" id="verify-qr" aria-label="Your safety code for this contact"></div>
+<p class="hint">Let them scan this from your chat with them, or scan theirs. Or compare the numbers, in person or on a call: they must be the same on both phones.</p>
+<div class="safety-number" id="verify-number">—</div>
+<video id="verify-camera" class="pair-camera hidden" playsinline muted></video>
+<div class="modal-actions verify-actions">
+<button type="button" class="action-btn" id="verify-scan">Scan their code</button>
+<button type="button" class="action-btn secondary" id="verify-confirm">The numbers match</button>
+<button type="button" class="action-btn small secondary hidden" id="verify-remove">Remove verification</button>
+<span class="spacer"></span>
+<button type="button" class="action-btn secondary" id="verify-close">Close</button>
+</div>
+</div>
+</div>
+<div class="modal-overlay" id="sync-modal" aria-hidden="true">
+<div class="modal-card wide">
+<h3>Synced folders with <span id="sync-peer-name">contact</span></h3>
+<p class="hint">You both keep the same copy of a folder: changes on either side are copied to the other whenever you're connected, end-to-end encrypted. If you both change a file before it syncs, both versions are kept. Deleted files go to the other side's hidden <code>.airgap-sync/trash</code> folder for 30 days.</p>
+<div class="sync-list" id="sync-list" aria-live="polite"></div>
+<fieldset class="settings-group">
+<legend>Sync a new folder</legend>
+<div class="folder-row">
+<input type="text" id="sync-new-path" placeholder="Choose a folder" readonly />
+<button type="button" class="action-btn small" data-browse="sync-new-path">Browse</button>
+</div>
+<label class="field"><span>Name they see (optional)</span><input type="text" id="sync-new-name" maxlength="64" autocomplete="off" /></label>
+<div class="modal-actions sync-actions">
+<button type="button" class="action-btn" id="sync-new-start">Start syncing</button>
+</div>
+</fieldset>
+<div class="modal-actions">
+<span class="spacer"></span>
+<button type="button" class="action-btn secondary" id="sync-close">Close</button>
+</div>
+</div>
+</div>
+<div class="modal-overlay" id="restore-modal" aria-hidden="true">
+<div class="modal-card">
+<h3>Restore from backup</h3>
+<p class="hint">This replaces the identity, contacts, chats and settings on this device with the ones in the backup, then restarts Airgap. Use a restored identity on one device only.</p>
+<label class="field"><span>Backup file</span><input type="file" id="restore-file" accept=".airgap" /></label>
+<label class="field"><span>Backup password</span><input type="password" id="restore-password" autocomplete="current-password" /></label>
+<p class="restore-status hidden" id="restore-status" aria-live="polite"></p>
+<div class="modal-actions">
+<span class="spacer"></span>
+<button type="button" class="action-btn secondary" id="restore-cancel">Cancel</button>
+<button type="button" class="action-btn danger-btn" id="restore-submit">Restore</button>
+</div>
+</div>
+</div>
+<div class="modal-overlay" id="delete-chat-modal" aria-hidden="true">
+<div class="modal-card">
+<h3>Delete chat</h3>
+<p class="hint" id="delete-chat-text">Delete every message in this chat from this device? The other side keeps their copy.</p>
+<label class="field checkbox-field">
+<input type="checkbox" id="delete-chat-files" />
+<span>Also delete the files received in this chat</span>
+</label>
+<div class="modal-actions">
+<span class="spacer"></span>
+<button type="button" class="action-btn secondary" id="delete-chat-cancel">Cancel</button>
+<button type="button" class="action-btn danger-btn" id="delete-chat-submit">Delete</button>
+</div>
+</div>
+</div>
+<div class="contact-menu hidden" id="group-menu" role="menu" aria-hidden="true">
+<button type="button" class="contact-menu-item" data-action="delete-chat">Delete chat…</button>
+<button type="button" class="contact-menu-item" data-action="group-info">Group info…</button>
+</div>
+<div class="msg-sheet hidden" id="msg-sheet" aria-hidden="true">
+<div class="msg-sheet-menu" id="msg-sheet-menu" role="menu"></div>
+</div>
+<div class="modal-overlay" id="msg-info-modal" aria-hidden="true">
+<div class="modal-card">
+<h3>Message info</h3>
+<dl class="msg-info" id="msg-info-body"></dl>
+<div class="modal-actions">
+<span class="spacer"></span>
+<button type="button" class="action-btn secondary" id="msg-info-close">Close</button>
+</div>
+</div>
+</div>
+<div class="contact-menu hidden" id="contact-menu" role="menu" aria-hidden="true">
+<button type="button" class="contact-menu-item" data-action="clear-chat">Delete chat…</button>
+<button type="button" class="contact-menu-item" data-action="copy-hash">Copy hash ID</button>
+<button type="button" class="contact-menu-item" data-action="send-folder">Send folder…</button>
+<button type="button" class="contact-menu-item" data-action="edit">Edit contact…</button>
+<button type="button" class="contact-menu-item" data-action="share">Share folder (E2EE)</button>
+<button type="button" class="contact-menu-item" data-action="sync">Sync a folder…</button>
+<button type="button" class="contact-menu-item" data-action="block">Block contact</button>
+<button type="button" class="contact-menu-item danger" data-action="delete">Delete contact</button>
+</div>
+<div class="call-overlay hidden" id="call-overlay" role="dialog" aria-label="Call">
+<video id="call-remote-video" class="call-remote-video" autoplay playsinline muted></video>
+<audio id="call-remote-audio" autoplay></audio>
+<video id="call-local-video" class="call-local-video" autoplay playsinline muted></video>
+<button type="button" class="call-minimize hidden" id="call-minimize" aria-label="Back to chat (the call goes on)" title="Back to chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg><span>Chat</span></button>
+<div class="call-latency hidden" id="call-latency" title="Round trip of the call's sound and picture between the two devices"></div>
+<button type="button" class="call-mini-hangup" id="call-mini-hangup" aria-label="Hang up" title="Hang up"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1a1 1 0 0 1-.56.9 11.5 11.5 0 0 0-2.66 1.85 1 1 0 0 1-1.41 0L.29 13.08a1 1 0 0 1 0-1.41A16.9 16.9 0 0 1 12 7c4.57 0 8.71 1.8 11.71 4.67a1 1 0 0 1 0 1.41l-2.48 2.49a1 1 0 0 1-1.41 0 11.3 11.3 0 0 0-2.67-1.85 1 1 0 0 1-.56-.9v-3.1A15 15 0 0 0 12 9z"/></svg></button>
+<div class="call-info">
+<div class="call-kind" id="call-kind"><span class="call-kind-voice"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1z"/></svg>Voice call</span><span class="call-kind-video"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11z"/></svg>Video call</span></div>
+<div class="call-avatar" id="call-avatar" aria-hidden="true"></div>
+<div class="call-peer-name" id="call-peer-name">Contact</div>
+<div class="call-status" id="call-status">Calling…</div>
+</div>
+<div class="call-actions" id="call-incoming-actions">
+<button type="button" class="call-btn decline" id="call-decline" aria-label="Decline" title="Decline"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" class="hangup-icon"><path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1a1 1 0 0 1-.56.9 11.5 11.5 0 0 0-2.66 1.85 1 1 0 0 1-1.41 0L.29 13.08a1 1 0 0 1 0-1.41A16.9 16.9 0 0 1 12 7c4.57 0 8.71 1.8 11.71 4.67a1 1 0 0 1 0 1.41l-2.48 2.49a1 1 0 0 1-1.41 0 11.3 11.3 0 0 0-2.67-1.85 1 1 0 0 1-.56-.9v-3.1A15 15 0 0 0 12 9z"/></svg></button>
+<button type="button" class="call-btn accept" id="call-accept-audio" aria-label="Answer with voice only" title="Answer (voice)"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.57 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1z"/></svg></button>
+<button type="button" class="call-btn accept" id="call-accept-video" aria-label="Answer with video" title="Answer with video"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11z"/></svg></button>
+</div>
+<div class="call-actions hidden" id="call-active-actions">
+<button type="button" class="call-btn" id="call-mute" aria-label="Mute microphone" title="Mute" aria-pressed="false"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" class="icon-on"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11z"/></svg><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" class="icon-off"><path d="M19 11h-2c0 .74-.16 1.43-.43 2.05l1.47 1.47A6.9 6.9 0 0 0 19 11zM15 11.16V5a3 3 0 0 0-5.94-.6zM4.27 3 3 4.27l6 6V11a3 3 0 0 0 4.18 2.76l1.66 1.66A5 5 0 0 1 7 11H5a7 7 0 0 0 6 6.92V21h2v-3.08a6.9 6.9 0 0 0 3.08-1.16L19.73 21 21 19.73z"/></svg></button>
+<button type="button" class="call-btn hidden" id="call-speaker" aria-label="Speaker" title="Speaker" aria-pressed="false"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 9v6h4l5 5V4L7 9zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.47 4.47 0 0 0 2.5-4zM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06a9 9 0 0 0 0-17.54z"/></svg></button>
+<button type="button" class="call-btn" id="call-toggle-camera" aria-label="Turn camera off" title="Camera on/off" aria-pressed="false"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" class="icon-on"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11z"/></svg><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" class="icon-off"><path d="M21 6.5l-4 4V7a1 1 0 0 0-1-1H9.82L21 17.18zM3.27 2 2 3.27 4.73 6H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12c.2 0 .39-.08.54-.18L19.73 21 21 19.73z"/></svg></button>
+<button type="button" class="call-btn hidden" id="call-switch-camera" aria-label="Switch to the rear camera" title="Front / rear camera"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20 5h-3.17L15 3H9L7.17 5H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm-5 11.5V14H9v2.5L5.5 13 9 9.5V12h6V9.5l3.5 3.5z"/></svg></button>
+<button type="button" class="call-btn decline" id="call-hangup" aria-label="Hang up" title="Hang up"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" class="hangup-icon"><path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1a1 1 0 0 1-.56.9 11.5 11.5 0 0 0-2.66 1.85 1 1 0 0 1-1.41 0L.29 13.08a1 1 0 0 1 0-1.41A16.9 16.9 0 0 1 12 7c4.57 0 8.71 1.8 11.71 4.67a1 1 0 0 1 0 1.41l-2.48 2.49a1 1 0 0 1-1.41 0 11.3 11.3 0 0 0-2.67-1.85 1 1 0 0 1-.56-.9v-3.1A15 15 0 0 0 12 9z"/></svg></button>
+</div>
+</div>
+<div class="toast-container" id="toasts"></div>
+</div>
+<script src="/static/qrcode.js"></script>
+<div class="modal-overlay ask-overlay" id="ask-modal" role="dialog" aria-modal="true" aria-labelledby="ask-text" aria-hidden="true">
+<div class="modal-card ask-card">
+<div class="ask-text" id="ask-text"></div>
+<input type="text" class="ask-input hidden" id="ask-input" autocomplete="off" spellcheck="false" />
+<div class="modal-actions ask-actions">
+<button type="button" class="action-btn secondary" id="ask-cancel">Cancel</button>
+<button type="button" class="action-btn" id="ask-ok">OK</button>
+</div>
+</div>
+</div>
+<script src="/static/app.js"></script>
+<script src="/static/calls.js"></script>
+</body>
+</html>

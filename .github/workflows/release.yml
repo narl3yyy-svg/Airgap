@@ -1,0 +1,121 @@
+name: Release
+
+# Push a version tag (git tag v0.18.0 && git push origin v0.18.0) and this
+# builds every version and publishes them as a GitHub release, with that
+# version's release notes:
+#   Windows installer, macOS disk image, Linux .deb, source zip, and the
+#   Android APK when the signing secrets are set (see android-apk.yml).
+# The tag must match airgap/__init__.py's version.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:  # (run it on a tag to publish that release again)
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the app version
+        id: v
+        run: |
+          if [ "${{ github.ref_type }}" != "tag" ]; then
+            echo "::error::Run this on a version tag (v…), not a branch"
+            exit 1
+          fi
+          tag="${{ github.ref_name }}"
+          v=$(python3 -c 'import re; print(re.search(r"__version__ = \"([^\"]+)\"", open("airgap/__init__.py").read()).group(1))')
+          if [ "$tag" != "v$v" ]; then
+            echo "::error::Tag $tag doesn't match the app version $v (airgap/__init__.py)"
+            exit 1
+          fi
+          grep -q "^## v$v " airgap/RELEASE_NOTES.md || { echo "::error::No release notes for v$v"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: check
+    uses: ./.github/workflows/windows-exe.yml
+  macos:
+    needs: check
+    uses: ./.github/workflows/macos-dmg.yml
+  linux:
+    needs: check
+    uses: ./.github/workflows/linux-deb.yml
+  android:
+    needs: check
+    uses: ./.github/workflows/android-apk.yml
+    secrets: inherit
+
+  publish:
+    needs: [check, windows, macos, linux, android]
+    # (The APK is optional: without the signing secrets the release has none.)
+    if: >-
+      always() && needs.check.result == 'success' && needs.windows.result == 'success'
+      && needs.macos.result == 'success' && needs.linux.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+      VERSION: ${{ needs.check.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Source zip
+        run: |
+          git archive --format=zip --prefix="Airgap-$VERSION/" -o "dist/Airgap-$VERSION-source.zip" "$TAG"
+          (cd dist && sha256sum "Airgap-$VERSION-source.zip" > "Airgap-$VERSION-source.zip.sha256")
+          # Checksum files name just the file (the builds wrote their own paths),
+          # so `sha256sum -c` works in the download folder.
+          for f in dist/*.sha256; do
+            awk -v name="$(basename "$f" .sha256)" '{print $1 "  " name}' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+          done
+          ls -l dist
+
+      - name: Release notes
+        run: |
+          {
+            echo "| Platform | File |"
+            echo "|:--|:--|"
+            echo "| Windows 10/11, x64 | \`Airgap-$VERSION-windows-x64-setup.exe\` |"
+            echo "| macOS 12+, Apple silicon | \`Airgap-$VERSION-macos-arm64.dmg\` |"
+            echo "| Ubuntu / Debian, x64 | \`Airgap-$VERSION-linux-amd64.deb\` |"
+            if ls dist/*.apk >/dev/null 2>&1; then
+              echo "| Android 8+ | \`Airgap-$VERSION.apk\` |"
+            fi
+            echo "| Source (Python 3.12+) | \`Airgap-$VERSION-source.zip\` |"
+            echo
+            echo "Each file has a \`.sha256\` checksum next to it."
+            echo
+            # This version's section of the release notes (without its heading).
+            awk -v h="## v$VERSION " 'index($0, h) == 1 {on = 1; next} on && /^## v/ {exit} on' airgap/RELEASE_NOTES.md
+          } > notes.md
+          cat notes.md
+
+      - name: Publish
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" dist/* --title "Airgap $VERSION" --notes-file notes.md --verify-tag
+          fi

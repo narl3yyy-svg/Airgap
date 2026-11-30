@@ -1,0 +1,92 @@
+name: macOS app (.dmg)
+
+# Builds the macOS Apple-silicon app as a disk image on GitHub's M-series
+# Mac runners and keeps it as a downloadable build artifact. Nothing is
+# published here: release.yml does that when a version tag is pushed.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "airgap/**"
+      - "desktop/**"
+      - "scripts/build_desktop.sh"
+      - "scripts/check_bundled_tor.sh"
+      - "pyproject.toml"
+      - ".github/workflows/macos-dmg.yml"
+  workflow_dispatch:
+  workflow_call:  # (release.yml builds every version for a release)
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-dmg-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dmg:
+    runs-on: macos-latest  # Apple silicon (arm64)
+    timeout-minutes: 45
+    steps:
+      - name: Runner is Apple silicon
+        run: test "$(uname -m)" = arm64 && sw_vers
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Version
+        id: version
+        run: |
+          v=$(python -c 'import re; print(re.search(r"__version__ = \"([^\"]+)\"", open("airgap/__init__.py").read()).group(1))')
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Build the app and the disk image
+        env:
+          PYTHON: python
+        run: bash scripts/build_desktop.sh mac
+
+      - name: Check the app
+        run: |
+          set -euo pipefail
+          v="${{ steps.version.outputs.version }}"
+          APP=desktop/dist/mac-arm64/Airgap.app
+          DMG="desktop/dist/Airgap-$v-macos-arm64.dmg"
+          test -f "$DMG"
+          codesign --verify --deep --strict "$APP"
+          file "$APP/Contents/MacOS/Airgap" | grep -q arm64
+          PY="$APP/Contents/Resources/backend/python/bin/python3"
+          "$PY" -I -B -c "import airgap, sys; assert airgap.__version__ == '$v', airgap.__version__; print('backend', airgap.__version__, sys.platform)"
+          # The app's real imports, as at startup (a stripped-out stdlib module,
+          # like threading in 0.17.8's Windows build, fails here, not on your PC):
+          "$PY" -I -B -c "import threading, asyncio, ssl, ctypes, json, zipfile; import cryptography, aiohttp, zstandard; import airgap.app, airgap.web.server, airgap.core.messaging.backend; print('imports ok')"
+          test -x "$APP/Contents/Resources/backend/tor/tor/tor"
+          # The bundled Tor must start (0.17.10 on a Mac: "tor exited at start").
+          bash scripts/check_bundled_tor.sh "$APP/Contents/Resources/backend/tor/tor/tor"
+          # …also as you get it: a downloaded app is quarantined by macOS.
+          Q="$(mktemp -d)/Airgap.app"
+          ditto "$APP" "$Q"
+          xattr -w -r com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" "$Q"
+          echo "== quarantined copy (as downloaded)"
+          bash scripts/check_bundled_tor.sh "$Q/Contents/Resources/backend/tor/tor/tor"
+          hdiutil attach -nobrowse -readonly -mountpoint /tmp/airgap-dmg "$DMG"
+          test -d /tmp/airgap-dmg/Airgap.app && test -L /tmp/airgap-dmg/Applications
+          hdiutil detach /tmp/airgap-dmg
+          shasum -a 256 "$DMG" | tee "desktop/dist/Airgap-$v-macos-arm64.dmg.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Airgap-${{ steps.version.outputs.version }}-macos-arm64-dmg
+          path: |
+            desktop/dist/Airgap-${{ steps.version.outputs.version }}-macos-arm64.dmg
+            desktop/dist/Airgap-${{ steps.version.outputs.version }}-macos-arm64.dmg.sha256
+          if-no-files-found: error
+          retention-days: 30
