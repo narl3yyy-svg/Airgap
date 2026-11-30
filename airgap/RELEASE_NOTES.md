@@ -2,6 +2,19 @@
 
 ## v0.18.1 (2026-11-30)
 
+### Downloads
+- **Android APK** (`Airgap-0.18.1.apk`, Android 8+) is on the release, next
+  to the Windows installer, the macOS disk image, the Linux .deb and the
+  source zip. It's signed with the Airgap release key; every later version
+  is signed with the same key, so it installs over this one and keeps your
+  data. To check an APK: `apksigner verify --print-certs Airgap-0.18.1.apk`
+  shows the certificate SHA-256
+  `84686553789fdd9a5e77563f846dd31a`
+  `951accd68e0b0175f2a428c829d24d9d`.
+- Each file has a `.sha256` checksum naming just the file:
+  `sha256sum -c Airgap-0.18.1.apk.sha256` in your downloads folder.
+- Linux: `./install.sh` downloads the latest .deb, checks it and installs it.
+
 ### Screen sharing
 - A screen button next to the call buttons starts a call that shows your
   screen. During a video call, the screen button in the call switches

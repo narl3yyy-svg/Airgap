@@ -139,4 +139,9 @@ cd android
 ./gradlew assembleRelease renameReleaseApk
 ```
 
-Sign the release APK with your own keystore before publishing (not included in this repo).
+Release APKs are signed with the Airgap release key (never in this repository):
+GitHub Actions uses the repository secrets `AIRGAP_KEYSTORE_BASE64` and
+`AIRGAP_KEYSTORE_PASSWORD`; locally, set `AIRGAP_KEYSTORE` (the .jks file) and
+`AIRGAP_KEYSTORE_PASSWORD` and run `bash scripts/build-android.sh`. Every
+release must use the same key, or phones can't update. Certificate SHA-256:
+`84686553789fdd9a5e77563f846dd31a951accd68e0b0175f2a428c829d24d9d`.

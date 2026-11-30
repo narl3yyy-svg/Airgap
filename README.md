@@ -74,7 +74,9 @@ The apps are not code-signed yet, so the first launch shows a warning:
   *System Settings → Privacy & Security* → **Open Anyway**.
 - **Linux (.deb):** run `./install.sh`, or install with `sudo apt install ./Airgap-X.Y.Z-linux-amd64.deb`
   (see [below](#desktop-app-linux-ubuntu--kubuntu--debian-x64)).
-- **Android:** allow installing apps from your browser or file manager.
+- **Android:** allow installing apps from your browser or file manager. The
+  APK itself is signed with the Airgap release key (see
+  [checking the APK](#android-gradle--chaquopy)), so later versions install as updates.
 
 </details>
 
@@ -456,6 +458,12 @@ AIRGAP_KEYSTORE=/path/to/airgap-release.jks AIRGAP_KEYSTORE_PASSWORD='…' bash 
 A debug build (`bash scripts/build-android.sh debug`) is signed with a
 throwaway key and can't update a released app.
 
+**Checking a downloaded APK.** Released APKs are signed with the Airgap release
+key, whose certificate SHA-256 is
+`84686553789fdd9a5e77563f846dd31a951accd68e0b0175f2a428c829d24d9d`.
+`apksigner verify --print-certs Airgap-X.Y.Z.apk` (Android SDK build tools)
+prints it; `sha256sum -c Airgap-X.Y.Z.apk.sha256` checks the download itself.
+
 **Install on a connected device**
 
 ```bash
@@ -835,7 +843,13 @@ pytest tests/ -v
 | `bash scripts/build_desktop.sh [win\|mac]` | Desktop apps: Windows x64 installer and macOS Apple-silicon app, plus a `.dmg` when built on a Mac (see [desktop/README.md](desktop/README.md)). GitHub Actions builds the `.dmg` on every push to `main` ([macOS build](.github/workflows/macos-dmg.yml)) |
 | `xvfb-run -a node desktop/tests/smoke.js` | Desktop app test: node start, pinned certificate, tray, restart, clean quit |
 
-**Releases:** bump `airgap/__init__.py` and `android/app/build.gradle.kts`, update `airgap/RELEASE_NOTES.md`, build the APK and the desktop apps locally, tag `vX.Y.Z`, attach the APK, the Windows installer, the macOS disk image (.dmg) and the source zip to [GitHub Releases](https://github.com/narl3yyy-svg/Airgap/releases).
+**Releases** are built and published by GitHub Actions ([release.yml](.github/workflows/release.yml)):
+
+1. Bump the version in `airgap/__init__.py`, `pyproject.toml`, `desktop/package.json` and `android/app/build.gradle.kts` (`versionName`, and `versionCode` + 1), and add its section at the top of `airgap/RELEASE_NOTES.md`.
+2. Push, then tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. The workflow builds the Windows installer, the macOS disk image, the Linux .deb, the Android APK (signed with the release key from the repository secrets `AIRGAP_KEYSTORE_BASE64` and `AIRGAP_KEYSTORE_PASSWORD`) and the source zip, each with a `.sha256`, and publishes them on [GitHub Releases](https://github.com/narl3yyy-svg/Airgap/releases) with that version's notes.
+
+To publish a release again (e.g. after adding the signing secrets): *Actions → Release → Run workflow* on `main` rebuilds the tag of main's version and replaces its files.
 
 ---
 
@@ -844,6 +858,14 @@ pytest tests/ -v
 Full history: [airgap/RELEASE_NOTES.md](airgap/RELEASE_NOTES.md). Click the version badge in the app status bar for in-app release notes.
 
 ## Roadmap
+
+**Done (v0.18)**
+
+- [x] New name and icon: Airgap (0.18.0)
+- [x] Shared folders: several people per folder, and a log of who changed what, and when (0.18.0)
+- [x] Only verified contacts can call or send files; quiet by default (no STUN until a contact needs it) (0.18.0)
+- [x] `./install.sh` for Linux; releases built and published by GitHub Actions, Android APK included (0.18.0–0.18.1)
+- [x] Screen sharing in calls; files, folders and shared folders in group chats (0.18.1)
 
 **Done (v0.17)**
 
