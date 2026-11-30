@@ -504,7 +504,12 @@
 <input type="text" id="share-folder" placeholder="Your default shared folder" readonly />
 <button type="button" class="action-btn small" data-browse="share-folder">Choose folder</button>
 </div>
-<small>Recipients can browse this folder and download from it; nothing else on your device.</small>
+<small id="share-folder-hint">Recipients can browse this folder and download from it; nothing else on your device.</small>
+<label class="field checkbox-field share-editable">
+<input type="checkbox" id="share-editable" />
+<span>They can add, change and delete files</span>
+</label>
+<small class="field-hint hidden" id="share-editable-hint">Everyone keeps the same copy of the folder. Each change shows who made it and when, for everyone it's shared with; your own changes carry no timestamp. They choose where their copy goes when they accept.</small>
 </div>
 <div class="field hidden" id="share-files-field">
 <input type="file" id="share-files" multiple />
@@ -512,15 +517,13 @@
 </div>
 <div class="field">
 <span class="field-label">Share with</span>
-<select id="share-group">
-<option value="">Pick contacts below…</option>
-</select>
 <div id="share-recipients" class="share-recipients"></div>
-<small>Contacts who aren't connected now get it automatically the next time they are. For a group, every member who is your contact gets it.</small>
+<small>Contacts who aren't connected now get it automatically the next time they are.</small>
 </div>
 <label class="field"><span>Name (optional)</span>
 <input type="text" id="share-label" maxlength="128" placeholder="e.g. Holiday photos" autocomplete="off" />
 </label>
+<div id="share-readonly-options">
 <div class="field-row">
 <label class="field grow"><span>Available for</span>
 <select id="share-ttl">
@@ -546,9 +549,11 @@
 <input type="password" id="share-password" maxlength="256" autocomplete="new-password" placeholder="Leave empty for none" />
 <small>Recipients must type it to open the share. Tell them another way (in person, a call). It only travels inside the encrypted connection; 5 wrong tries lock the share for 10 minutes.</small>
 </label>
+</div>
 <button type="button" class="action-btn" id="share-submit">Share</button>
 </div>
 <div class="share-panel hidden" data-share-panel="incoming">
+<div id="share-incoming-editable" class="share-editable-list"></div>
 <div id="share-incoming-list" class="share-grants-list"></div>
 <div id="share-password-row" class="field-row hidden">
 <input type="password" id="share-open-password" placeholder="Password for this share" autocomplete="off" />
@@ -557,6 +562,7 @@
 <div id="share-entries" class="share-entries"></div>
 </div>
 <div class="share-panel hidden" data-share-panel="mine">
+<div id="share-mine-editable" class="share-editable-list"></div>
 <div id="share-mine-list" class="share-grants-list"></div>
 </div>
 <div class="modal-actions">

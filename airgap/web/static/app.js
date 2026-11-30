@@ -827,6 +827,9 @@
           // (Any folder: on the owner's device a change from one contact shows
           // in the same folder's list with the others.)
           if (state.syncPeer) loadSyncs();
+          if ($("#share-modal")?.classList.contains("open")) {
+            loadShareSyncs().then(renderShareGrants);
+          }
           break;
         case "contact_request":
           loadPeers();
@@ -2825,19 +2828,22 @@
     return document.querySelector('input[name="share-kind"]:checked')?.value || "folder";
   }
 
+  function shareEditable() {
+    return shareKind() === "folder" && !!$("#share-editable")?.checked;
+  }
+
   function renderShareForm() {
     const kind = shareKind();
     $("#share-folder-field")?.classList.toggle("hidden", kind !== "folder");
     $("#share-files-field")?.classList.toggle("hidden", kind !== "files");
-    const groupSel = $("#share-group");
-    if (groupSel) {
-      const current = groupSel.value || state.shareGroupPreset || "";
-      groupSel.innerHTML = '<option value="">Pick contacts below…</option>' +
-        (state.groups || []).map((g) =>
-          `<option value="${escapeHtml(g.id)}">Group: ${escapeHtml(g.name)}</option>`
-        ).join("");
-      groupSel.value = (state.groups || []).some((g) => g.id === current) ? current : "";
-    }
+    // Editable (two-way, with who-changed-what) is for folders; the expiry,
+    // download limit and password are for read-only shares.
+    const editable = shareEditable();
+    $("#share-editable-hint")?.classList.toggle("hidden", !editable);
+    $("#share-folder-hint")?.classList.toggle("hidden", editable);
+    $("#share-readonly-options")?.classList.toggle("hidden", editable);
+    const submit = $("#share-submit");
+    if (submit) submit.textContent = editable ? "Share for editing" : "Share";
     const box = $("#share-recipients");
     if (!box) return;
     const contacts = (state.trusted || []).filter((p) => !p.blocked);
@@ -2910,9 +2916,96 @@
     });
   }
 
+  /* ── Shared for editing: a two-way folder sync with each contact, whose
+   * Recent changes show who changed what, and when (see sync.py). ── */
+  async function loadShareSyncs() {
+    const { ok, data } = await apiGet("/api/sync", { fallback: [] });
+    state.shareSyncs = ok && Array.isArray(data) ? data : [];
+  }
+
+  async function shareFolderForEditing(recipients) {
+    const path = ($("#share-folder")?.value || "").trim();
+    if (!path) {
+      toast("Choose a folder", "error");
+      return;
+    }
+    const btn = $("#share-submit");
+    if (btn) btn.disabled = true;
+    const name = ($("#share-label")?.value || "").trim();
+    let done = 0;
+    const failed = [];
+    for (const hash of recipients) {
+      const { ok, data } = await apiPost("/api/sync", { recipient_hash: hash, path, name }, { silent: true });
+      if (ok) done += 1;
+      else failed.push(`${peerByHash(hash)?.name || hash.slice(0, 8)}: ${data?.error || "failed"}`);
+    }
+    if (btn) btn.disabled = false;
+    if (done) {
+      toast(`Shared for editing with ${done} contact${done === 1 ? "" : "s"} — they accept it on their device`);
+    }
+    if (failed.length) toast(failed.join(" · "), "error");
+    await loadShareSyncs();
+    renderShareGrants();
+    if (done) setShareTab("mine");
+  }
+
+  function renderShareSyncs() {
+    const syncs = (state.shareSyncs || []).filter((s) => s.state !== "stopped" || s.owner_is_me);
+    const mine = syncs.filter((s) => s.owner_is_me);
+    const theirs = syncs.filter((s) => !s.owner_is_me);
+    // Mine: one card per folder, with everyone it's shared with.
+    const byRoot = new Map();
+    for (const s of mine) {
+      const key = s.root || s.id;
+      if (!byRoot.has(key)) byRoot.set(key, []);
+      byRoot.get(key).push(s);
+    }
+    const mineEl = $("#share-mine-editable");
+    if (mineEl) {
+      mineEl.innerHTML = [...byRoot.values()].map((group) => {
+        const first = group[0];
+        const people = group.map((s) => `<li>
+            <span>${escapeHtml(s.peer_name || s.peer.slice(0, 8))}</span>
+            <span class="share-grant-meta">${syncStatus(s)}</span>
+            <button type="button" class="share-revoke-btn" data-sync-stop="${escapeHtml(s.id)}">Stop</button>
+          </li>`).join("");
+        return `<div class="share-editable-item">
+            <div class="sync-item-head"><span class="sync-item-name">✎ ${escapeHtml(first.name)}</span>
+              <span class="sync-item-path">${escapeHtml(first.root || "")}</span></div>
+            <ul class="share-editable-people">${people}</ul>
+            ${syncActivity(first)}
+          </div>`;
+      }).join("");
+    }
+    const theirsEl = $("#share-incoming-editable");
+    if (theirsEl) {
+      theirsEl.innerHTML = theirs.map((s) => `<div class="share-editable-item">
+          <div class="sync-item-head"><span class="sync-item-name">✎ ${escapeHtml(s.name)}</span>
+            <span class="sync-item-path">from ${escapeHtml(s.peer_name || s.peer.slice(0, 8))}${s.root ? ` · ${escapeHtml(s.root)}` : ""}</span></div>
+          <div class="sync-item-status${s.state === "active" && !s.pending ? " ok" : ""}">${syncStatus(s)}</div>
+          ${syncActivity(s)}
+          <div class="modal-actions sync-actions">
+            <button type="button" class="action-btn small" data-sync-open="${escapeHtml(s.peer)}" data-sync-name="${escapeHtml(s.peer_name || "")}">${s.state === "offered" ? "Accept…" : "Manage"}</button>
+          </div>
+        </div>`).join("");
+    }
+    const setCount = (id, n) => {
+      const el = $(id);
+      if (!el) return;
+      el.textContent = String(n);
+      el.classList.toggle("hidden", !n);
+    };
+    setCount("#share-mine-count", (state.shareGrants.local || []).length + byRoot.size);
+    setCount("#share-incoming-count", (state.shareGrants.remote || []).length + theirs.length);
+    // (Only "nothing shared" when there's no editable folder either.)
+    if (byRoot.size) $("#share-mine-list .empty-hint")?.remove();
+    if (theirs.length) $("#share-incoming-list .empty-hint")?.remove();
+  }
+
   function renderShareGrants() {
     renderShareIncoming();
     renderShareMine();
+    renderShareSyncs();
   }
 
   function renderShareEntries() {
@@ -2964,14 +3057,20 @@
 
   async function openShareModal(mode = "offer") {
     state.shareListing = { ownerHash: null, grantId: null, entries: [] };
-    state.shareChosen = new Set(state.selectedPeer && !state.selectedGroup ? [state.selectedPeer] : []);
-    state.shareGroupPreset = state.selectedGroup || "";
+    // From a chat: that contact; from a group chat: its members who are your contacts.
+    const groupMembers = state.selectedGroup
+      ? (groupById(state.selectedGroup)?.members || []).map((m) => m.hash_id)
+        .filter((h) => (state.trusted || []).some((p) => p.hash_id === h && !p.blocked))
+      : [];
+    state.shareChosen = new Set(state.selectedGroup ? groupMembers
+      : state.selectedPeer ? [state.selectedPeer] : []);
+    setCheckbox("share-editable", false);
     setInputValue("share-folder", state.settings.shared_folder || "");
     setInputValue("share-label", "");
     setInputValue("share-password", "");
     const files = $("#share-files");
     if (files) files.value = "";
-    await loadShareGrants();
+    await Promise.all([loadShareGrants(), loadShareSyncs()]);
     renderShareForm();
     renderShareGrants();
     renderShareEntries();
@@ -2986,9 +3085,12 @@
   async function submitShare() {
     const btn = $("#share-submit");
     const recipients = [...document.querySelectorAll("#share-recipients input:checked")].map((i) => i.value);
-    const groupId = $("#share-group")?.value || "";
-    if (!recipients.length && !groupId) {
+    if (!recipients.length) {
       toast("Choose who to share with", "error");
+      return;
+    }
+    if (shareEditable()) {
+      await shareFolderForEditing(recipients);
       return;
     }
     const kind = shareKind();
@@ -3016,7 +3118,6 @@
     if (btn) btn.disabled = true;
     const { ok, data } = await apiPost("/api/share/peer/offer", {
       recipients,
-      group_id: groupId,
       kind,
       path,
       label: ($("#share-label")?.value || "").trim(),
@@ -6145,6 +6246,23 @@
   document.querySelectorAll('input[name="share-kind"]').forEach((r) => {
     r.addEventListener("change", renderShareForm);
   });
+  $("#share-editable")?.addEventListener("change", renderShareForm);
+  for (const id of ["#share-mine-editable", "#share-incoming-editable"]) {
+    $(id)?.addEventListener("click", async (e) => {
+      const btn = e.target.closest("button");
+      if (!btn) return;
+      if (btn.dataset.syncStop) {
+        if (!(await ask("Stop sharing this folder with them? Both copies stay where they are.", { ok: "Stop" }))) return;
+        const { ok, data } = await apiDelete(`/api/sync/${encodeURIComponent(btn.dataset.syncStop)}`);
+        if (!ok) toast(data?.error || "That didn't work", "error");
+        await loadShareSyncs();
+        renderShareGrants();
+      } else if (btn.dataset.syncOpen) {
+        closeShareModal();
+        openSyncModal(btn.dataset.syncOpen, btn.dataset.syncName || "");
+      }
+    });
+  }
   $("#share-recipients")?.addEventListener("change", (e) => {
     const box = e.target.closest('input[type="checkbox"]');
     if (!box) return;
