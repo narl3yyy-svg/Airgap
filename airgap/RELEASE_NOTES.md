@@ -1,5 +1,14 @@
 # Airgap Release Notes
 
+## v0.18.5 (2026-11-30)
+
+### Calls and screen sharing without a microphone or camera
+- A computer with no microphone (or camera) couldn't start a call or share
+  its screen: Airgap stopped at "No microphone found on this device". Now the
+  call goes ahead: you see and hear the other side, and they see your
+  screen when you share it; they just can't hear you. (A microphone that's
+  blocked or busy still says so, as before.)
+
 ## v0.18.4 (2026-11-30)
 
 ### Synced folders up front

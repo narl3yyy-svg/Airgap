@@ -388,6 +388,10 @@
    *  negotiation. Nothing is sent while the slot has no track. */
   function videoSlot(pc) {
     const trs = pc.getTransceivers?.() || [];
+    // No microphone here: still a voice slot, so their voice comes through.
+    if (call.role === "caller" && !trs.some((t) => t.receiver?.track?.kind === "audio")) {
+      try { pc.addTransceiver("audio", { direction: "sendrecv" }); } catch (_) { /* old WebView */ }
+    }
     const video = trs.filter((t) => t.receiver?.track?.kind === "video");
     if (!video.length && call.role === "caller") {
       try { pc.addTransceiver("video", { direction: "sendrecv" }); } catch (_) { /* old WebView */ }
@@ -631,6 +635,9 @@
   const onWindows = /Windows/i.test(navigator.userAgent || "");
 
   /** What to tell the user when the browser can't open the camera or microphone. */
+  // "There's no such device here" (as opposed to blocked or busy).
+  const NO_DEVICE = new Set(["NotFoundError", "DevicesNotFoundError", "OverconstrainedError"]);
+
   function mediaHelp(err, what) {
     const name = err?.name || "";
     if (name === "NotAllowedError" || name === "SecurityError") {
@@ -679,7 +686,15 @@
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: AUDIO, video: false });
     } catch (err) {
-      throw new Error(mediaHelp(videoErr && video ? videoErr : err, video ? "Camera/microphone" : "Microphone"));
+      if (!NO_DEVICE.has(err?.name || "")) {
+        throw new Error(mediaHelp(videoErr && video ? videoErr : err, video ? "Camera/microphone" : "Microphone"));
+      }
+      // No microphone (or camera) on this computer at all: the call still
+      // goes ahead. You see and hear them, they see your screen if you share
+      // it; they just can't hear you.
+      app().toast?.("No microphone on this device: they won't hear you, but you'll see and hear them"
+        + " and can share your screen");
+      return new MediaStream();
     }
     if (videoErr) {
       app().toast?.(`Voice only — ${mediaHelp(videoErr, "Camera")}`, "error");
