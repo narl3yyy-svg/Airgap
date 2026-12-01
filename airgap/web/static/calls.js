@@ -905,7 +905,7 @@
       call.pc = createPeerConnection(rtc);
       if (screen && video) {
         // Screen share: the microphone plus the screen as the video.
-        let shown;
+        let shown = null;
         try {
           shown = await openScreen();
         } catch (err) {
@@ -913,7 +913,30 @@
             reset();  // (picker closed: no call)
             return;
           }
-          throw new Error(`Could not share the screen: ${err?.message || err?.name || "error"}`);
+          // The screen couldn't be captured: call with the camera instead of
+          // giving up on the call.
+          app().toast?.(`Could not share the screen (${err?.message || err?.name || "error"}): `
+            + "calling with the camera", "error");
+        }
+        if (!shown) {
+          attachLocal(await getMedia(video));
+          await localDescription(call.pc, await call.pc.createOffer());
+          setStatus("Calling…");
+          const sentCam = await signal(peer, {
+            type: "offer", call_id: call.id, video, sdp: call.pc.localDescription.sdp,
+          });
+          if (!sentCam) {
+            app().toast?.(`${peerName || "Contact"} is not reachable right now`, "error");
+            reset();
+            return;
+          }
+          call.ringTimer = setTimeout(() => {
+            if (call.state === "outgoing") {
+              app().toast?.("No answer");
+              hangup("timeout");
+            }
+          }, RING_TIMEOUT_MS);
+          return;
         }
         let voice;
         try {

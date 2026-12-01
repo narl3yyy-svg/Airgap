@@ -308,7 +308,21 @@ function setUpSession() {
   }, { useSystemPicker: true });
 }
 
+/** Linux on Wayland (KDE Plasma, GNOME): the system's own picker (the
+ * screen-cast portal) chooses; every getSources call opens it again. */
+function onWayland() {
+  return process.platform === "linux"
+    && (process.env.XDG_SESSION_TYPE === "wayland" || !!process.env.WAYLAND_DISPLAY);
+}
+
 async function pickScreen() {
+  if (onWayland()) {
+    // One request: the portal shows its own list (screens and windows) and
+    // returns what was picked. Asking for screens and windows separately
+    // opened the picker twice, and the second one ended the share.
+    const picked = await desktopCapturer.getSources({ types: ["screen"] });
+    return picked[0] || null;
+  }
   const sources = await desktopCapturer.getSources({ types: ["screen", "window"] });
   const screens = sources.filter((s) => s.id.startsWith("screen:"));
   const windows = sources.filter((s) => s.id.startsWith("window:") && s.name && !/^Airgap/.test(s.name));

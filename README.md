@@ -6,7 +6,7 @@
 
 **Private, direct, end-to-end encrypted communication: no servers, no relays, no accounts.**
 
-Chat · Voice & video calls · Files · Folder sharing & sync · Group chats
+Chat · Voice & video calls · Files & folders · Synced folders · Group chats
 
 [![Latest release](https://img.shields.io/github/v/release/narl3yyy-svg/Airgap?style=flat-square&label=release&color=38BDF8)](https://github.com/narl3yyy-svg/Airgap/releases/latest)
 [![Release build](https://img.shields.io/github/actions/workflow/status/narl3yyy-svg/Airgap/release.yml?style=flat-square&label=release%20build)](https://github.com/narl3yyy-svg/Airgap/actions/workflows/release.yml)
@@ -36,13 +36,13 @@ on the device is encrypted too.
 </table>
 
 > [!NOTE]
-> **Version 0.18.3.** Files to a contact work again when only one of you had
-> verified the other: Airgap now asks the other side to verify back, and says
-> so in the chat. **Synced folders** have their own window and update everyone
-> within seconds, with every change (yours too) timestamped; **Share** is
-> view-only and simpler; the folder picker has **New folder**; screen sharing
-> no longer freezes and works in voice calls too. See the
-> [release notes](airgap/RELEASE_NOTES.md).
+> **Version 0.18.4.** **Synced folders** have their own button at the top
+> of the sidebar, and the window lists your folders first. *Share folder* is
+> gone: send a file or a folder in the chat, or sync a folder to work on it
+> together. Screen sharing on KDE Plasma / GNOME (Wayland) no longer closes
+> after you pick a screen. Also since 0.18.3: verify each other in one tap,
+> folders update everyone within seconds with every change timestamped, and
+> big folders go as Lode archives. See the [release notes](airgap/RELEASE_NOTES.md).
 
 ## Contents
 
@@ -59,11 +59,11 @@ Get the latest version from **[GitHub Releases](https://github.com/narl3yyy-svg/
 
 | Platform | Download | Requirements |
 |:--|:--|:--|
-| <img src="https://img.shields.io/badge/-Windows-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows" /> | `Airgap-0.18.3-windows-x64-setup.exe` | Windows 10/11, x64 |
-| <img src="https://img.shields.io/badge/-macOS-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" /> | `Airgap-0.18.3-macos-arm64.dmg` | macOS 12+, Apple silicon (M1 and newer) |
-| <img src="https://img.shields.io/badge/-Android-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" /> | `Airgap-0.18.3.apk` | Android 8+ |
-| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.3-linux-amd64.deb` | Ubuntu 22.04+ / Kubuntu / Debian 12+, x64 ([install](#desktop-app-linux-ubuntu--kubuntu--debian-x64)) |
-| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.3-source.zip` | Python 3.12+ ([from source](#installation)) |
+| <img src="https://img.shields.io/badge/-Windows-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows" /> | `Airgap-0.18.4-windows-x64-setup.exe` | Windows 10/11, x64 |
+| <img src="https://img.shields.io/badge/-macOS-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" /> | `Airgap-0.18.4-macos-arm64.dmg` | macOS 12+, Apple silicon (M1 and newer) |
+| <img src="https://img.shields.io/badge/-Android-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" /> | `Airgap-0.18.4.apk` | Android 8+ |
+| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.4-linux-amd64.deb` | Ubuntu 22.04+ / Kubuntu / Debian 12+, x64 ([install](#desktop-app-linux-ubuntu--kubuntu--debian-x64)) |
+| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.4-source.zip` | Python 3.12+ ([from source](#installation)) |
 
 Python and Tor are built into the Windows, macOS, Linux (.deb) and Android apps: nothing else to install.
 
@@ -90,7 +90,7 @@ The apps are not code-signed yet, so the first launch shows a warning:
 2. **Pair once.** Tap **Pair** on one device and scan the QR code with the
    other. A link or an NFC tap works too. Both become trusted contacts and are
    verified automatically.
-3. **Talk.** Chat, call, send files and share folders, at home or anywhere.
+3. **Talk.** Chat, call, send files and folders, sync folders, at home or anywhere.
    The devices find each other again by themselves on any network.
 
 ## How it works
@@ -127,9 +127,9 @@ on the internet are turned away before anything is read.
 | 🧅 **Tor as the doorbell** | Find trusted contacts on any network without a server; built into the Android and desktop apps |
 | 📡 **Serial radios** | Chat, files and voice with no network: private contact beacons and a reliable link built for lossy half-duplex radios |
 | 📞 **Calls & screen sharing** | Voice, video and screen sharing over WebRTC inside the encrypted session, with no third-party servers; voice even works over a serial radio |
-| 📁 **Files, folders & sync** | Fast, resumable streaming (zstd, verified SHA-256), E2EE folder sharing, and two-way folder sync with conflict copies, a 30-day trash and a log of who changed what |
+| 📁 **Files, folders & sync** | Fast, resumable streaming (zstd, verified SHA-256), folders (big ones as Lode archives), and two-way synced folders with conflict copies, a 30-day trash and a log of who changed what |
 | 🔎 **Search in chats** | Find any word in a conversation, highlighted, with a match count; on the device only |
-| 👥 **Group chats** | Up to 32 members, end-to-end encrypted, each message signed by its author; files, folders and shared folders too |
+| 👥 **Group chats** | Up to 32 members, end-to-end encrypted, each message signed by its author; files and folders too |
 | ✅ **Verified contacts** | 60-digit safety numbers; automatic when you pair in person (QR, link or NFC tap). Only verified contacts can call you or send files |
 | 🕶️ **Private by default** | Contact requests instead of an open inbox; discovery only by hand, on your own networks; quiet until a message goes out or comes in; app lock and private notifications |
 | 💾 **Encrypted at rest** | Keys, contacts, chats, groups and settings sealed (Android Keystore / Windows DPAPI); encrypted backup and restore |
@@ -185,7 +185,7 @@ airgap/
     backup.py               # Encrypted backup / restore
     settings.py             # Settings (encrypted at rest)
     discovery.py            # UDP/TCP peer discovery registry
-    node.py                 # Top-level node (messaging + sharing + call ringing)
+    node.py                 # Top-level node (messaging + call ringing)
     protocol/
       framing.py            # Length + CRC32 frames
       messages.py           # Binary message types
@@ -200,7 +200,6 @@ airgap/
       pairing.py            # Contact cards (QR / link / NFC), pairing, verification
       store.py              # On-disk chat history
       transfer.py           # Windowed, resumable file transfer
-      share_peer.py         # E2EE folder/file shares
       sync.py               # Two-way folder sync, who-changed-what log
       groups.py             # Group chats
       paths.py, punch.py    # Tor → direct path switching, hole punching (UDP, IPv6)
@@ -211,7 +210,7 @@ airgap/
     tcp.py                  # TCP listener + UDP discovery
     serial.py               # USB serial (pyserial)
   web/                      # Local UI (aiohttp + WebSocket, access token, calls.js)
-  routes/                   # REST + share + WS routes
+  routes/                   # REST + WS routes
   utils/                    # Vault (encryption at rest), files, network, platform helpers
 android/                    # Gradle + Chaquopy Android app (see android/README.md)
 desktop/                    # Windows / macOS desktop app (Electron tray app; see desktop/README.md)
@@ -232,7 +231,7 @@ Identities are stored, encrypted, in `~/.airgap/identities/` (or `%APPDATA%\Airg
 1. **Handshake (quantum-safe)** — fresh X25519 *and* ML-KEM-768 keys every session, signed (with a timestamp) by both identity keys: Ed25519 and ML-DSA-65. Each side checks that the peer's hash ID is derived from the key it presents and that both keys match the ones pinned for that contact, so contacts cannot be impersonated; replayed handshakes are rejected. Breaking one algorithm (with a quantum computer or a new attack) is not enough: the session key needs both secrets.
 2. **Session keys** — HKDF-SHA256 from the X25519 and ML-KEM shared secrets (salted with both ephemeral keys and the ML-KEM transcript), separate keys per direction; new keys every session (forward secrecy)
 3. **Payloads** — AES-256-GCM with 64-bit counter nonces and a sliding replay window; the message type and flags are authenticated. All chat text, receipts, file offers, call signalling and metadata are encrypted, and unencrypted application messages are rejected
-4. **Trust** — only trusted contacts' messages, files and share requests are accepted; anyone else becomes a contact request
+4. **Trust** — only trusted contacts' messages, files and sync invitations are accepted; anyone else becomes a contact request
 5. **File chunks** — Each chunk is encrypted before it leaves your node; it may be zstd-compressed **before** encryption (flag bit). Chunk size (1 MiB direct, 256 KiB over UDP) affects throughput only — not encryption.
 
 ### How data is transferred
@@ -275,8 +274,7 @@ See [SECURITY.md](SECURITY.md) for vulnerability reporting, the threat model and
 - **Localhost-only binding** — refuses non-loopback Host headers
 - **Security headers** — strict CSP (no inline scripts, no third-party requests), HSTS, `X-Frame-Options: DENY`, `no-referrer`
 - **Origin validation** on POST requests and WebSocket connections
-- **Path traversal protection** on file/share APIs
-- **Constant-time** token comparison for share sessions
+- **Path traversal protection** on file and sync APIs
 
 ### First-run setup
 
@@ -570,16 +568,16 @@ Tap the contact's name at the top of a chat, the **⋮** next to a contact, or l
 
 - **App lock** (Android, off by default): Airgap asks for your fingerprint, face or screen lock when it's opened and after 30 seconds in the background. Messages and calls still arrive while it's locked; a call can be declined from its notification. Turning it on asks you to unlock once, to be sure you can.
 - **Hide message content on the lock screen** (Android, off by default): a locked phone shows "Airgap — New message", and calls ring without the caller's name (the call screen opens when you unlock or answer); unlocked, notifications show everything.
-- **Only verified contacts** can call you, send you files, share folders or sync one with you (always on). Others can chat with you until you verify them.
+- **Only verified contacts** can call you, send you files or sync a folder with you (always on). Others can chat with you until you verify them.
 - **How long chats stay** is *Settings → General → Keep messages* (1 day to forever, or until restart). Disappearing messages were removed in 0.18; a timer set by a contact on an older version is still honoured.
-- **Backup**: enter a password (8+ characters, a passphrase is better) and tap *Create backup*. Android asks where to save the file (Downloads, a USB stick, Drive…); a PC downloads it. The file holds your identity, contacts, chats, groups and settings, encrypted with that password. Received files, shared folders and paused transfers are not in it.
+- **Backup**: enter a password (8+ characters, a passphrase is better) and tap *Create backup*. Android asks where to save the file (Downloads, a USB stick, Drive…); a PC downloads it. The file holds your identity, contacts, chats, groups and settings, encrypted with that password. Received files, synced folders and paused transfers are not in it.
 - **Restore**: on the new device tap *Restore from backup…* (also offered on the first-run screen), pick the file, enter the password. Airgap replaces its identity, contacts and chats with the backup's and restarts; your contacts see the same you. Use a restored identity on one device only.
 
 ### Calls
 
 **Screen sharing.** The screen button next to the call buttons (desktop app and desktop browsers) starts a call that shows your screen instead of your camera; during any video call the screen button in the call switches between camera and screen. In the desktop app you pick a screen or a window (macOS shows its own picker). The screen travels like the camera picture: inside the encrypted session, never through a server.
 
-**Files in groups.** The paperclip, folder and share buttons work in group chats too: each member who is your contact gets the file as a normal end-to-end encrypted transfer, and it shows once in the group chat. Members who aren't your contacts can't get files from you (you're told who was left out).
+**Files in groups.** The paperclip and folder buttons work in group chats too: each member who is your contact gets the file as a normal end-to-end encrypted transfer, and it shows once in the group chat. Members who aren't your contacts can't get files from you (you're told who was left out).
 
 Voice and video calls use WebRTC. Offer/answer are sent inside the encrypted Airgap session, so DTLS fingerprints are authenticated by the contact's identity key. The media itself also goes through the session: each device runs a tiny media forwarder on localhost (127.0.0.1) for its own browser/WebView, which passes the (already DTLS-SRTP encrypted) packets to the other phone as encrypted `CALL_MEDIA` messages. So **calls work wherever chat works** — same Wi-Fi, WireGuard/VPN or direct UDP/IPv6 — with no STUN/TURN server. Calls never go over Tor: if a contact is only reachable there, the call starts once the direct connection is up (usually a few seconds). **Back to chat during a call:** tap **Chat** in the top-left corner of the call (or use Android's back gesture) and the call shrinks to a small window at the top right (their video, or a pill with the timer for a voice call) while you text, send files or open other chats; drag it anywhere, tap it to bring the call back, or hang up from it. During a video call the camera button switches between the **front and rear camera** (on whichever side answered or called); on Android, **Answer** on the ringing notification answers straight away. **Switching networks mid-call** (Wi-Fi ↔ mobile data) doesn't end the call: it shows *Reconnecting…* and resumes once the session is back (it waits up to 90 s), restarting the WebRTC connection over the new path.
 
@@ -729,44 +727,9 @@ Several **photos or videos sent in a row** (within 2 minutes) show as one **albu
 
 **Shrink photos before sending** (*Settings → General*, off by default) sends photos as JPEG with the longest side at most 2560 px: a 12 MP phone photo goes from ~5 MB to ~1 MB, which matters on mobile data. The re-encoded photo carries none of the original's metadata (GPS location, camera, time). Screenshots and PNG graphics, GIFs and anything the device can't decode are always sent as they are.
 
-### Sharing folders and files (E2EE)
-
-A share is **view and download only**: the people you share with can't add, change or delete anything. To work on a folder together, use a [synced folder](#synced-folders) instead.
-
-Open a chat → **folder icon** in the message bar (or the contact's **⋮** → *Share folder*). The share window has three tabs:
-
-**New share**
-1. *What to share*: **A folder** (*Choose…*: you pick it each time) or **Files** (pick one or more; a private copy is shared, so you can move or edit the originals).
-2. *Share with*: tap the people (in a group chat its members are picked already). Someone who isn't connected now gets the offer the next time they are.
-3. *Options* (folded away; the line shows what's set): *Name they see*, *Available for* (5 min … until you stop it), *Downloads per person* (1 … unlimited) and a *Password*: recipients must type it to open the share. Tell them another way. It's sent only inside the encrypted connection, you keep only a salted hash, and 5 wrong tries lock the share for 10 minutes.
-
-**Shared with me**: tap a share → enter the password if it has one → tap a file to download it (or *Download as ZIP* for a folder). Downloads use the normal encrypted file transfer.
-
-**My shares**: who has what, time left, downloads used, "waiting for them to connect"; **Stop sharing** ends access at once.
-
-Each recipient gets their own grant bound to their identity: nobody else can use it, even with the password. Shares survive restarts; files copied for a share are deleted when it ends.
-
-**API:**
-
-```bash
-# Files: upload into a private share folder (repeat -F for more files)
-curl -k -H "Authorization: Bearer $AIRGAP_TOKEN" -F file=@photo.jpg https://127.0.0.1:9876/api/share/files
-# Share a folder (or the uploaded files: "kind":"files","path":<returned path>)
-curl -k -H "Authorization: Bearer $AIRGAP_TOKEN" -X POST https://127.0.0.1:9876/api/share/peer/offer \
-  -H 'Content-Type: application/json' \
-  -d '{"recipients":["<peer_hash>"],"group_id":"","path":"/home/user/shared","ttl_preset":"1d","download_limit_preset":"unlimited","password":""}'
-# Open a share you received (add "password" if it has one)
-curl -k -H "Authorization: Bearer $AIRGAP_TOKEN" -X POST https://127.0.0.1:9876/api/share/peer/list \
-  -H 'Content-Type: application/json' -d '{"owner_hash":"<owner_hash>","grant_id":"<grant_id>"}'
-# Download a file from it
-curl -k -H "Authorization: Bearer $AIRGAP_TOKEN" -X POST https://127.0.0.1:9876/api/share/peer/fetch \
-  -H 'Content-Type: application/json' \
-  -d '{"owner_hash":"<owner_hash>","grant_id":"<grant_id>","path":"docs/readme.txt"}'
-```
-
 ### Synced folders
 
-One folder, the same on everyone's device, and **everyone in it can add, change and delete files**. Open it with the **sync icon** in the message bar (or a contact's **⋮** → *Sync a folder…*): the *Synced folders* window lists every synced folder, with invitations waiting for you at the top.
+One folder, the same on everyone's device, and **everyone in it can add, change and delete files**. Open it with **Synced folders** at the top of the sidebar (it shows how many you have, and invitations waiting), the sync icon in the message bar, or a contact's **⋮** → *Sync a folder…*. The window lists your synced folders first, invitations above them, and *New synced folder* below.
 
 - **Start one:** *New synced folder* → ① choose the folder (and, optionally, the name they see) → ② tap the people → *Start syncing*. Each person gets an invitation, picks where their copy goes (default `Downloads/Airgap/Sync/<name>` on Android) and taps *Accept*.
 - **Each folder is a card:** its status (*Up to date*, *Syncing · 3 files*, *Paused*, *Waiting for them to accept*), the number of files, when it last changed, and everyone in it (connected, offline, invited, or *hasn't verified you yet* with *Verify* and *Invite again*). The person who started it can **Add people** or remove someone (×); everyone has *Sync now*, *Pause/Resume* and *Stop syncing* (*Leave* for the others).
@@ -780,18 +743,6 @@ One folder, the same on everyone's device, and **everyone in it can add, change 
 - **Who changed what, and when.** Each card has a **Changes** list: who added, changed or deleted which file or folder, with the date and time, for every change by everyone (your own show as *You*). A contact can only report their own changes; only the device of whoever started the folder passes on someone else's.
 - **Pause, resume, stop** from the same card. Stopping (on either side) ends it for both; the files stay where they are.
 - **Safety.** A contact can only touch the folder of a sync you started or accepted with *that* contact, every path they send is checked (nothing outside the folder, no hidden `.airgap-sync` files), and a file is only sent if it's exactly the version asked for. Both devices need a version with folder sync.
-
-### Legacy HTTP share sessions (localhost only)
-
-For local tooling, token-based HTTP browse remains available on the **localhost HTTPS** UI only:
-
-```bash
-curl -k -H "Authorization: Bearer $AIRGAP_TOKEN" -X POST https://127.0.0.1:9876/api/share/create \
-  -H 'Content-Type: application/json' \
-  -d '{"path":"/home/user/shared"}'
-
-curl -k -H "Authorization: Bearer $AIRGAP_TOKEN" "https://127.0.0.1:9876/api/share/<session_id>/list?token=<token>"
-```
 
 ### No port forwarding
 
@@ -877,7 +828,8 @@ Full history: [airgap/RELEASE_NOTES.md](airgap/RELEASE_NOTES.md). Click the vers
 - [x] `./install.sh` for Linux; releases built and published by GitHub Actions, Android APK included (0.18.0–0.18.1)
 - [x] Screen sharing in calls; files, folders and shared folders in group chats (0.18.1)
 - [x] Shared folders sync folders too, empty ones included; Manage from *My shares* (0.18.2)
-- [x] Verify each other in one tap; Synced folders window, updates within seconds, every change timestamped; view-only Share; New folder in the folder picker (0.18.3)
+- [x] Verify each other in one tap; Synced folders window, updates within seconds, every change timestamped; New folder in the folder picker; Lode archives for big folders (0.18.3)
+- [x] Synced folders button at the top; *Share folder* removed (send or sync instead); screen sharing on Wayland (0.18.4)
 
 **Done (v0.17)**
 

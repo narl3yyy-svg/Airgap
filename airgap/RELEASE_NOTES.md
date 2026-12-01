@@ -1,5 +1,24 @@
 # Airgap Release Notes
 
+## v0.18.4 (2026-11-30)
+
+### Synced folders up front
+- **Synced folders** has its own button at the top of the sidebar, showing
+  how many folders you sync and any invitation waiting for you.
+- The window lists your synced folders first (invitations above them),
+  with *New synced folder* below.
+
+### Share folder removed
+- *Share folder* (and *Share files*) is gone: to give someone a file or a
+  folder, send it in the chat; to work on a folder together, sync it. Shares
+  someone offers you from an older version are ignored.
+
+### Screen sharing on Linux (Wayland)
+- On KDE Plasma and GNOME (Wayland), sharing closed right after you picked
+  a screen: Airgap asked the system's picker twice. It now asks once and
+  shares what you pick. If the screen can't be captured, a call started
+  with screen sharing goes on with the camera instead of ending.
+
 ## v0.18.3 (2026-11-30)
 
 ### Sending files to a contact

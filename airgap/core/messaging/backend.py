@@ -27,7 +27,6 @@ from airgap.core.messaging.paths import PathsMixin
 from airgap.core.messaging.ping import PingMixin
 from airgap.core.messaging.punch import PunchMixin
 from airgap.core.messaging.radio import RadioMixin
-from airgap.core.messaging.share_peer import SharePeerMixin
 from airgap.core.messaging.store import MessageStore
 from airgap.core.messaging.sync import SyncMixin
 from airgap.core.messaging.tor import TorMixin
@@ -119,7 +118,6 @@ class MessagingBackend(
     AnnounceMixin,
     PingMixin,
     TransferMixin,
-    SharePeerMixin,
     PathsMixin,
     PairingMixin,
     GroupMixin,
@@ -171,7 +169,6 @@ class MessagingBackend(
         self._init_announce()
         self._init_ping()
         self._init_transfer()
-        self._init_share_peer()
         self._init_paths()
         self._init_punch()
         self._init_radio()
@@ -685,10 +682,7 @@ class MessagingBackend(
             await self._handle_file_complete(hash_id, body)
         elif msg_type == MessageType.FILE_RESUME:
             await self._handle_file_resume(hash_id, body)
-        elif msg_type == MessageType.SHARE_LIST:
-            await self._handle_share_list(hash_id, body)
-        elif msg_type == MessageType.SHARE_REQUEST:
-            await self._handle_share_request(hash_id, body)
+        # (SHARE_LIST / SHARE_REQUEST: folder shares, removed in 0.18.4; ignored.)
         elif msg_type == MessageType.SYNC:
             await self._handle_sync(hash_id, body)
         elif msg_type == MessageType.CALL_SIGNAL:
@@ -734,10 +728,6 @@ class MessagingBackend(
                 "reason": "not_verified",
             })
             what = "a call"
-        elif msg_type == MessageType.SHARE_LIST:
-            if data.get("action") != "offer":
-                return False
-            what = "a shared folder"
         elif msg_type == MessageType.SYNC:
             if data.get("op") != "invite":
                 return False

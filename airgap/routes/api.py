@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import os
-import shutil
 import sys
 import time
 from pathlib import Path
@@ -580,164 +578,6 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
             },
         )
 
-    async def share_grants(_request: web.Request) -> web.Response:
-        return web.json_response(
-            {
-                "local": node.backend.list_local_share_grants(),
-                "remote": node.backend.list_remote_share_grants(),
-            }
-        )
-
-    async def share_peer_offer(request: web.Request) -> web.Response:
-        """Share a folder (or files uploaded via /api/share/files) with
-        contacts and/or the members of a group who are your contacts."""
-        from airgap.core.messaging.groups import member_hashes
-
-        data = await request.json()
-        recipients = [str(h).lower() for h in data.get("recipients", []) if isinstance(h, str)]
-        if data.get("recipient_hash"):
-            recipients.append(str(data["recipient_hash"]).lower())
-        group_id = str(data.get("group_id", "")).lower()
-        if group_id:
-            group = node.backend.groups.get(group_id)
-            if not group:
-                return web.json_response({"error": "group not found"}, status=404)
-            recipients += member_hashes(group)
-        me = node.backend._own_hash_ids()
-        recipients = [
-            h for h in dict.fromkeys(recipients)
-            if is_valid_hash_id(h) and h not in me and node.backend.is_trusted(h)
-        ]
-        if not recipients:
-            return web.json_response(
-                {"error": "choose at least one trusted contact (or a group with contacts)"},
-                status=400,
-            )
-        kind = "files" if data.get("kind") == "files" else "folder"
-        path_str = str(data.get("path", ""))
-        if kind == "files":
-            folder = _validate_path(path_str, must_exist=True)
-            base = node.backend.share_files_dir().resolve()
-            if not folder or not folder.is_relative_to(base) or folder == base:
-                return web.json_response({"error": "upload the files first"}, status=400)
-        else:
-            # You choose the folder each time (there's no default shared folder).
-            folder = _validate_path(path_str, must_exist=True) if path_str else None
-        if not folder or not folder.is_dir():
-            return web.json_response({"error": "folder not found"}, status=404)
-        try:
-            grants = await node.backend.offer_share(
-                recipients,
-                folder=folder,
-                label=str(data.get("label", "") or folder.name)[:128],
-                ttl_preset=str(data.get("ttl_preset", "1h")),
-                download_limit_preset=str(data.get("download_limit_preset", "unlimited")),
-                password=str(data.get("password", "")),
-                kind=kind,
-            )
-        except ValueError as exc:
-            return web.json_response({"error": str(exc)}, status=400)
-        if not grants:
-            return web.json_response({"error": "nothing shared"}, status=400)
-        return web.json_response({"grants": grants, **grants[0]})
-
-    async def share_files_upload(request: web.Request) -> web.Response:
-        """Copy picked files into a new private share folder (multipart, field "file",
-        repeatable). Returns the folder to pass to /api/share/peer/offer."""
-        import secrets as _secrets
-
-        from airgap.utils.files import safe_filename
-
-        base = node.backend.share_files_dir()
-        folder = base / _secrets.token_hex(8)
-        folder.mkdir(parents=True, exist_ok=True)
-        with contextlib.suppress(OSError):
-            os.chmod(base, 0o700)
-        reader = await request.multipart()
-        names: list[str] = []
-        total = 0
-        while True:
-            field = await reader.next()
-            if field is None:
-                break
-            if getattr(field, "name", "") != "file":
-                continue
-            name = safe_filename(getattr(field, "filename", None) or "file.bin")
-            dest = folder / name
-            n = 1
-            while dest.exists():
-                dest = folder / f"{Path(name).stem}_{n}{Path(name).suffix}"
-                n += 1
-            with dest.open("wb") as f:
-                while True:
-                    chunk = await field.read_chunk()
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    total += len(chunk)
-            names.append(dest.name)
-            if len(names) >= 500:
-                break
-        if not names:
-            shutil.rmtree(folder, ignore_errors=True)
-            return web.json_response({"error": "no files received"}, status=400)
-        return web.json_response({"path": str(folder), "files": names, "size": total})
-
-    async def share_peer_revoke(request: web.Request) -> web.Response:
-        data = await request.json()
-        grant_id = data.get("grant_id", "")
-        if not grant_id:
-            return web.json_response({"error": "grant_id required"}, status=400)
-        grant = node.backend._share_grants.get(grant_id)
-        if not grant:
-            return web.json_response({"error": "grant not found"}, status=404)
-        recipient = grant.recipient_hash
-        ok = await node.backend.notify_share_revoked(grant_id, recipient)
-        if not ok:
-            return web.json_response({"error": "revoke failed"}, status=400)
-        return web.json_response({"revoked": True, "grant_id": grant_id})
-
-    async def share_peer_list(request: web.Request) -> web.Response:
-        data = await request.json()
-        owner = data.get("owner_hash", "")
-        grant_id = data.get("grant_id", "")
-        if not owner or not grant_id:
-            return web.json_response({"error": "owner_hash and grant_id required"}, status=400)
-        password = data.get("password")
-        entries = await node.backend.request_share_list(
-            owner, grant_id, password=str(password) if password is not None else None
-        )
-        if entries is None:
-            return web.json_response(
-                {"error": "list request failed or timed out — is the contact connected?"},
-                status=408,
-            )
-        return web.json_response(
-            {
-                "owner_hash": owner,
-                "grant_id": grant_id,
-                "entries": entries,
-                "error": node.backend.share_list_error(grant_id),
-            }
-        )
-
-    async def share_peer_fetch(request: web.Request) -> web.Response:
-        data = await request.json()
-        owner = data.get("owner_hash", "")
-        grant_id = data.get("grant_id", "")
-        rel_path = data.get("path", "")
-        if not owner or not grant_id or not rel_path:
-            return web.json_response(
-                {"error": "owner_hash, grant_id, and path required"}, status=400
-            )
-        as_folder = data.get("as_folder", False) in (True, "true", "1", 1)
-        ok = await node.backend.request_share_file(
-            owner, grant_id, rel_path, as_folder=as_folder
-        )
-        if not ok:
-            return web.json_response({"error": "fetch request failed"}, status=400)
-        return web.json_response({"requested": True})
-
     async def pairing_card(request: web.Request) -> web.Response:
         from airgap.core.messaging.pairing import PairingError
 
@@ -931,24 +771,6 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
                 "version": __version__,
                 "release_notes": "/api/release-notes",
                 "platform": "android" if is_android() else "desktop",
-            }
-        )
-
-    async def create_share(request: web.Request) -> web.Response:
-        data = await request.json()
-        folder_str = data.get("path", "")
-        owner = data.get("owner_hash", "")
-        folder = _validate_path(folder_str, must_exist=True) if folder_str else None
-        if folder_str and (not folder or not folder.is_dir()):
-            folder = node.settings.resolved_shared_folder()
-        identity = node.backend.identities.get("tcp")
-        owner_hash = owner or (identity.hash_id if identity else "")
-        session = node.create_share_session(folder, owner_hash)
-        return web.json_response(
-            {
-                "session_id": session.id,
-                "token": session.token,
-                "expires": session.expires,
             }
         )
 
@@ -1442,12 +1264,6 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
     app.router.add_get("/api/transfers/{transfer_id}/file", transfer_file)
     app.router.add_post("/api/transfers/{transfer_id}/cancel", cancel_transfer)
     app.router.add_post("/api/transfers/{transfer_id}/download", download_transfer)
-    app.router.add_get("/api/share/grants", share_grants)
-    app.router.add_post("/api/share/peer/offer", share_peer_offer)
-    app.router.add_post("/api/share/files", share_files_upload)
-    app.router.add_post("/api/share/peer/list", share_peer_list)
-    app.router.add_post("/api/share/peer/fetch", share_peer_fetch)
-    app.router.add_post("/api/share/peer/revoke", share_peer_revoke)
     app.router.add_get("/api/version", version_info)
     app.router.add_get("/api/pairing/card", pairing_card)
     app.router.add_post("/api/pairing/import", pairing_import)
@@ -1464,7 +1280,6 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
     app.router.add_post("/api/groups/{group_id}/transfer", groups_transfer)
     app.router.add_post("/api/call/signal", call_signal)
     app.router.add_get("/api/call/ice", call_ice)
-    app.router.add_post("/api/share/create", create_share)
     app.router.add_get("/api/settings", settings_get)
     app.router.add_post("/api/settings", settings_post)
     app.router.add_get("/api/browse", browse_folders)

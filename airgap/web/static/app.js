@@ -83,9 +83,6 @@
     loadingPeers: false,
     androidView: "sidebar",
 
-    shareMode: "browse",
-    shareGrants: { local: [], remote: [] },
-    shareListing: { ownerHash: null, grantId: null, entries: [] },
   };
 
   const UNREAD_STORAGE_KEY = "airgap-unread-v1";
@@ -802,17 +799,6 @@
           }
           if (TERMINAL_TRANSFER_STATES.has(data.state)) setTimeout(pruneTerminalTransfers, 600);
           break;
-        case "share_offer": {
-          const from = peerByHash(data.hash_id)?.name || data.hash_id?.slice(0, 8);
-          loadShareGrants()
-            .then(() => renderShareGrants())
-            .catch(() => {});
-          toast(`${from} shared “${data.label || "files"}” with you — open Share → Shared with me`);
-          notifyUser("Shared with you", `${from} shared “${data.label || "files"}”`, { tag: `share-${data.grant_id}` });
-          break;
-        }
-        case "share_listing":
-          break;  // the listing request itself returns the result
         case "group_update":
           onGroupUpdate(data.group);
           break;
@@ -826,7 +812,7 @@
           promptVerify(data.hash_id,
             `${who} tried to send you ${data.what || "something"}. It was refused because you `
             + "haven't verified them yet.\n\nCompare safety numbers with them (in person or on a "
-            + "call). Once you've both verified each other, files, calls, shares and synced folders work.",
+            + "call). Once you've both verified each other, files, calls and synced folders work.",
             { force: true });
           break;
         }
@@ -840,7 +826,7 @@
             const who = peer?.name || data.name || "A contact";
             promptVerify(data.hash_id,
               `${who} verified you.\n\nCheck the safety numbers too, so you can send each other `
-              + "files, call, share and sync folders.");
+              + "files, call and sync folders.");
           } else if (data.verified_me && data.verified) {
             toast(`${peer?.name || data.name || "Contact"} verified you too: files and calls work both ways`);
           }
@@ -855,7 +841,7 @@
         case "sync_update":
           // (Any folder: on the owner's device a change from one contact shows
           // in the same folder's list with the others.)
-          if (syncModalOpen()) loadSyncs();
+          loadSyncs();  // (the window if open, and the sidebar button)
           break;
         case "contact_request":
           loadPeers();
@@ -884,14 +870,6 @@
         }
         case "call_signal":
           if (typeof window.airgapOnCallSignal === "function") window.airgapOnCallSignal(data);
-          break;
-        case "share_revoked":
-          loadShareGrants()
-            .then(() => {
-              renderShareGrants();
-              toast("Shared folder access revoked");
-            })
-            .catch(() => toast("Failed to refresh share grants", "error"));
           break;
         case "transport_event":
           logActivity(`Transport: ${data.kind}${data.hash_id ? ` (${data.hash_id.slice(0, 8)})` : ""}`);
@@ -2868,319 +2846,6 @@
         toast("Could not send the pasted file", "error");
       }
     });
-  }
-
-  async function loadShareGrants() {
-    const { ok, data } = await apiGet("/api/share/grants", {
-      fallback: { local: [], remote: [] },
-    });
-    state.shareGrants = ok ? (data || { local: [], remote: [] }) : { local: [], remote: [] };
-  }
-
-  /* ── Shared folders / files (E2EE) ── */
-  const SHARE_ERRORS = {
-    password_required: "This share needs a password.",
-    wrong_password: "Wrong password.",
-    locked: "Too many wrong passwords — try again in 10 minutes.",
-    access_denied: "This share has ended or was removed.",
-  };
-
-  function shareExpiry(g) {
-    if (!g.expires) return "";
-    if (g.ttl_preset === "forever") return "until removed";
-    const mins = Math.round((g.expires * 1000 - Date.now()) / 60000);
-    if (mins < 1) return "ending";
-    if (mins < 60) return `${mins} min left`;
-    if (mins < 48 * 60) return `${Math.round(mins / 60)} h left`;
-    return `${Math.round(mins / 1440)} days left`;
-  }
-
-  function setShareTab(tab) {
-    state.shareTab = tab;
-    document.querySelectorAll(".share-tab").forEach((b) => {
-      b.classList.toggle("active", b.dataset.shareTab === tab);
-    });
-    document.querySelectorAll(".share-panel").forEach((p) => {
-      p.classList.toggle("hidden", p.dataset.sharePanel !== tab);
-    });
-  }
-
-  function shareKind() {
-    return document.querySelector('input[name="share-kind"]:checked')?.value || "folder";
-  }
-
-  function shareOptionsSummary() {
-    const ttl = $("#share-ttl");
-    const dl = $("#share-download-limit")?.value || "unlimited";
-    const parts = [
-      `available ${(ttl?.selectedOptions?.[0]?.textContent || "1 day").toLowerCase()}`,
-      dl === "unlimited" ? "unlimited downloads" : `${dl} download${dl === "1" ? "" : "s"} each`,
-      $("#share-password")?.value ? "password" : "no password",
-    ];
-    const el = $("#share-options-sum");
-    if (el) el.textContent = parts.join(" · ");
-  }
-
-  function renderShareForm() {
-    const kind = shareKind();
-    $("#share-folder-field")?.classList.toggle("hidden", kind !== "folder");
-    $("#share-files-field")?.classList.toggle("hidden", kind !== "files");
-    shareOptionsSummary();
-    const box = $("#share-recipients");
-    if (!box) return;
-    renderContactChips(box, state.shareChosen || new Set());
-  }
-
-  function renderShareIncoming() {
-    const el = $("#share-incoming-list");
-    if (!el) return;
-    const remote = state.shareGrants.remote || [];
-    const count = $("#share-incoming-count");
-    if (count) {
-      count.textContent = String(remote.length);
-      count.classList.toggle("hidden", !remote.length);
-    }
-    if (!remote.length) {
-      el.innerHTML = '<div class="empty-hint">Nothing shared with you right now.</div>';
-      $("#share-entries").innerHTML = "";
-      $("#share-password-row")?.classList.add("hidden");
-      return;
-    }
-    el.innerHTML = remote.map((g) => {
-      const owner = peerByHash(g.owner_hash);
-      const active = state.shareListing.grantId === g.grant_id ? " active" : "";
-      return `<button type="button" class="share-grant-btn${active}" data-owner="${escapeHtml(g.owner_hash)}" data-grant="${escapeHtml(g.grant_id)}">
-        ${g.password ? "🔒 " : ""}${escapeHtml(g.label || "shared")}
-        <span class="share-grant-meta">from ${escapeHtml(owner?.name || g.owner_hash.slice(0, 8))} · ${escapeHtml(shareExpiry(g))}${g.max_downloads ? ` · ${g.downloads_remaining ?? g.max_downloads} downloads left` : ""}</span>
-      </button>`;
-    }).join("");
-    el.querySelectorAll(".share-grant-btn").forEach((btn) => {
-      btn.addEventListener("click", () => requestShareListing(btn.dataset.owner, btn.dataset.grant));
-    });
-  }
-
-  function renderShareMine() {
-    const el = $("#share-mine-list");
-    if (!el) return;
-    const local = state.shareGrants.local || [];
-    const count = $("#share-mine-count");
-    if (count) {
-      count.textContent = String(local.length);
-      count.classList.toggle("hidden", !local.length);
-    }
-    if (!local.length) {
-      el.innerHTML = '<div class="empty-hint">You aren’t sharing anything.</div>';
-      return;
-    }
-    el.innerHTML = local.map((g) => {
-      const recip = peerByHash(g.recipient_hash);
-      const dl = g.max_downloads ? `${g.download_count || 0}/${g.max_downloads} downloads` : `${g.download_count || 0} downloads`;
-      const status = g.waiting ? "waiting for them to connect" : shareExpiry(g);
-      return `<div class="share-grant-item">
-        <span>${g.password ? "🔒 " : ""}${escapeHtml(g.label)} → ${escapeHtml(recip?.name || g.recipient_hash.slice(0, 8))}</span>
-        <span class="share-grant-meta">${escapeHtml(status)} · ${escapeHtml(dl)}</span>
-        <button type="button" class="share-revoke-btn" data-grant="${escapeHtml(g.grant_id)}">Stop sharing</button>
-      </div>`;
-    }).join("");
-    el.querySelectorAll(".share-revoke-btn").forEach((btn) => {
-      btn.addEventListener("click", () => revokeShareGrant(btn.dataset.grant));
-    });
-  }
-
-  function renderShareGrants() {
-    renderShareIncoming();
-    renderShareMine();
-  }
-
-  function renderShareEntries() {
-    const el = $("#share-entries");
-    if (!el) return;
-    const { grantId, entries = [], error = "", loading = false } = state.shareListing;
-    $("#share-password-row")?.classList.toggle(
-      "hidden",
-      !(grantId && ["password_required", "wrong_password"].includes(error))
-    );
-    if (!grantId) {
-      el.innerHTML = "";
-      return;
-    }
-    if (loading) {
-      el.innerHTML = '<div class="empty-hint">Opening…</div>';
-      return;
-    }
-    if (error) {
-      el.innerHTML = `<div class="empty-hint">${escapeHtml(SHARE_ERRORS[error] || error)}</div>`;
-      return;
-    }
-    if (!entries.length) {
-      el.innerHTML = '<div class="empty-hint">This share is empty.</div>';
-      return;
-    }
-    el.innerHTML = entries.map((e) => {
-      const relPath = e.path || e.name || "";
-      if (e.type === "dir") {
-        return `<div class="share-entry dir">
-          <span>📁 ${escapeHtml(e.name)}</span>
-          <button type="button" class="share-entry-dl" data-path="${escapeHtml(relPath)}" data-folder="1">Download as ZIP</button>
-        </div>`;
-      }
-      return `<button type="button" class="share-entry file" data-path="${escapeHtml(relPath)}">
-        📄 ${escapeHtml(e.name)} <span class="share-size">${formatBytes(e.size || 0)}</span>
-      </button>`;
-    }).join("");
-    el.querySelectorAll(".share-entry.file").forEach((btn) => {
-      btn.addEventListener("click", () => fetchShareFile(btn.dataset.path, false));
-    });
-    el.querySelectorAll(".share-entry-dl").forEach((btn) => {
-      btn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        fetchShareFile(btn.dataset.path, true);
-      });
-    });
-  }
-
-  async function openShareModal(mode = "offer") {
-    state.shareListing = { ownerHash: null, grantId: null, entries: [] };
-    // From a chat: that contact; from a group chat: its members who are your contacts.
-    const groupMembers = state.selectedGroup
-      ? (groupById(state.selectedGroup)?.members || []).map((m) => m.hash_id)
-        .filter((h) => (state.trusted || []).some((p) => p.hash_id === h && !p.blocked))
-      : [];
-    state.shareChosen = new Set(state.selectedGroup ? groupMembers
-      : state.selectedPeer ? [state.selectedPeer] : []);
-    setInputValue("share-folder", "");  // (you pick what to share each time)
-    setInputValue("share-label", "");
-    setInputValue("share-password", "");
-    const files = $("#share-files");
-    if (files) files.value = "";
-    updateShareFilesHint();
-    const opts = $("#share-readonly-options");
-    if (opts) opts.open = false;
-    await loadShareGrants();
-    renderShareForm();
-    renderShareGrants();
-    renderShareEntries();
-    setShareTab(mode === "browse" ? "incoming" : "new");
-    openModal($("#share-modal"));
-  }
-
-  function closeShareModal() {
-    closeModal($("#share-modal"));
-  }
-
-  async function submitShare() {
-    const btn = $("#share-submit");
-    const recipients = chosenChips($("#share-recipients"));
-    const kind = shareKind();
-    if (kind === "folder" && !($("#share-folder")?.value || "").trim()) {
-      toast("Choose a folder to share", "error");
-      return;
-    }
-    if (!recipients.length) {
-      toast("Choose who to share with", "error");
-      return;
-    }
-    for (const hash of recipients) {
-      if (!(await readyToSend(hash))) return;
-    }
-    let path = "";
-    if (kind === "files") {
-      const picked = [...($("#share-files")?.files || [])];
-      if (!picked.length) {
-        toast("Pick at least one file", "error");
-        return;
-      }
-      const form = new FormData();
-      picked.forEach((f) => form.append("file", f, f.name));
-      if (btn) btn.disabled = true;
-      toast(`Preparing ${picked.length} file${picked.length === 1 ? "" : "s"}…`);
-      const { ok, data } = await safeFetch("/api/share/files", { method: "POST", body: form }, { fallback: {} });
-      if (btn) btn.disabled = false;
-      if (!ok || !data?.path) {
-        toast(data?.error || "Could not prepare the files", "error");
-        return;
-      }
-      path = data.path;
-    } else {
-      path = ($("#share-folder")?.value || "").trim();
-    }
-    if (btn) btn.disabled = true;
-    const { ok, data } = await apiPost("/api/share/peer/offer", {
-      recipients,
-      kind,
-      path,
-      label: ($("#share-label")?.value || "").trim(),
-      ttl_preset: $("#share-ttl")?.value || "1d",
-      download_limit_preset: $("#share-download-limit")?.value || "unlimited",
-      password: $("#share-password")?.value || "",
-    });
-    if (btn) btn.disabled = false;
-    if (!ok) {
-      toast(data?.error || "Sharing failed", "error");
-      return;
-    }
-    const grants = data.grants || [];
-    const waiting = grants.filter((g) => g.waiting).length;
-    toast(`Shared with ${grants.length} contact${grants.length === 1 ? "" : "s"}${waiting ? ` (${waiting} will get it when they connect)` : ""}`);
-    setInputValue("share-password", "");
-    await loadShareGrants();
-    renderShareGrants();
-    setShareTab("mine");
-  }
-
-  async function requestShareListing(ownerHash, grantId, password = null) {
-    state.shareListing = { ownerHash, grantId, entries: [], loading: true };
-    renderShareIncoming();
-    renderShareEntries();
-    const body = { owner_hash: ownerHash, grant_id: grantId };
-    if (password !== null) body.password = password;
-    const { ok, data } = await apiPost("/api/share/peer/list", body, { silent: true });
-    if (!ok) {
-      state.shareListing = { ownerHash, grantId, entries: [], error: data?.error || "Could not open the share" };
-      renderShareEntries();
-      return;
-    }
-    state.shareListing = {
-      ownerHash: data.owner_hash || ownerHash,
-      grantId: data.grant_id || grantId,
-      entries: Array.isArray(data.entries) ? data.entries : [],
-      error: data.error || "",
-    };
-    renderShareEntries();
-    if (state.shareListing.error === "password_required" || state.shareListing.error === "wrong_password") {
-      $("#share-open-password")?.focus();
-    }
-  }
-
-  async function fetchShareFile(relPath, asFolder = false) {
-    const { ownerHash, grantId } = state.shareListing;
-    if (!ownerHash || !grantId || relPath == null) return;
-    const { ok, data } = await apiPost("/api/share/peer/fetch", {
-      owner_hash: ownerHash,
-      grant_id: grantId,
-      path: relPath,
-      as_folder: asFolder,
-    });
-    if (!ok) {
-      toast(data?.error || "Download request failed", "error");
-      return;
-    }
-    toast(asFolder ? "Folder ZIP transfer started — check chat" : "File transfer started — check chat");
-    if (state.selectedPeer === ownerHash) {
-      setTimeout(loadMessages, 800);
-    }
-  }
-
-  async function revokeShareGrant(grantId) {
-    if (!grantId || !(await ask("Stop sharing? They lose access right away.", { ok: "Stop sharing", danger: true }))) return;
-    const { ok, data } = await apiPost("/api/share/peer/revoke", { grant_id: grantId });
-    if (!ok) {
-      toast(data?.error || "Could not stop sharing", "error");
-      return;
-    }
-    toast("Sharing stopped");
-    await loadShareGrants();
-    renderShareGrants();
   }
 
   /* ── Render ── */
@@ -5163,8 +4828,24 @@
       </article>`;
   }
 
+  /** The sidebar's Synced folders button: how many, and invitations waiting. */
+  function renderSyncTop(list) {
+    const meta = $("#sync-top-meta");
+    const btn = $("#btn-sync-top");
+    if (!meta || !btn) return;
+    const invites = list.filter((s) => s.state === "offered").length;
+    const folders = new Set(list.filter((s) => s.state !== "offered" && s.state !== "stopped")
+      .map((s) => (s.owner_is_me ? `own:${s.root || s.id}` : s.id))).size;
+    const busy = list.some((s) => s.state === "active" && s.pending);
+    meta.textContent = invites
+      ? `${invites} invitation${invites === 1 ? "" : "s"}`
+      : folders ? `${folders}${busy ? " · syncing" : ""}` : "";
+    btn.classList.toggle("has-invite", !!invites);
+  }
+
   function renderSyncs(list) {
     state.syncList = list;
+    renderSyncTop(list);
     const invites = list.filter((s) => s.state === "offered");
     const inv = $("#sync-invites");
     if (inv) inv.innerHTML = invites.map(renderSyncInvite).join("");
@@ -5226,6 +4907,8 @@
     setInputValue("sync-new-path", "");
     setInputValue("sync-new-name", "");
     renderContactChips($("#sync-new-people"), new Set(people));
+    // (Below the folders you already sync: bring it into view.)
+    setTimeout(() => $("#sync-new-form")?.scrollIntoView({ block: "nearest", behavior: "smooth" }), 50);
   }
 
   /** The Synced folders window; from a chat or a contact, ready to start one with them. */
@@ -5333,6 +5016,11 @@
   });
 
   $("#sync-new-toggle")?.addEventListener("click", () => showSyncNewForm(true));
+  $("#btn-sync-top")?.addEventListener("click", () => {
+    if (isMobileLayout?.()) closeSidebarMobile?.();
+    openSyncModal();
+  });
+  setTimeout(loadSyncs, 1500);  // (the sidebar button shows invitations from the start)
   $("#sync-new-cancel")?.addEventListener("click", () => showSyncNewForm(false));
   $("#sync-new-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -5809,7 +5497,6 @@
     ["edit-contact-modal", () => closeEditContact()],
     ["pair-modal", () => closePairModal()],
     ["add-contact-modal", () => closeAddContactModal()],
-    ["share-modal", () => closeShareModal()],
     ["network-modal", () => $("#network-close")?.click()],
     ["release-modal", () => closeModal($("#release-modal"))],
     ["request-modal", () => dismissContactRequest()],
@@ -6230,7 +5917,6 @@
     if (String(target || "").startsWith("sync-accept-")) {
       return ["Where should the synced folder go?", "Put it here"];
     }
-    if (target === "share-folder") return ["Choose the folder to share", "Use this folder"];
     return ["Choose a folder", "Use this folder"];
   }
 
@@ -6489,11 +6175,6 @@
       case "delete":
         await deleteTrusted(hashId, name);
         break;
-      case "share":
-        closeContactMenu();
-        if (state.selectedPeer !== hashId) selectPeer(hashId, name);
-        openShareModal("offer");
-        break;
       case "sync":
         closeContactMenu();
         openSyncModal(hashId);
@@ -6523,14 +6204,11 @@
 
   $("#folder-cancel")?.addEventListener("click", () => closeModal($("#folder-modal")));
   $("#release-close")?.addEventListener("click", () => closeModal($("#release-modal")));
-  $("#btn-share-folder")?.addEventListener("click", () => openShareModal("offer"));
   $("#btn-sync-folder")?.addEventListener("click", () => {
     const peer = state.selectedPeer && !groupById(state.selectedPeer) ? state.selectedPeer : null;
     const hasOne = (state.syncList || []).some((x) => x.peer === peer && x.state !== "stopped");
     openSyncModal(hasOne ? null : peer);
   });
-  $("#share-close")?.addEventListener("click", closeShareModal);
-  $("#share-submit")?.addEventListener("click", submitShare);
   $("#edit-contact-check")?.addEventListener("click", async () => {
     const hashId = state.editContactTarget;
     const out = $("#edit-contact-check-result");
@@ -6580,49 +6258,6 @@
       `</p>` +
       (tips ? `<ul>${tips}</ul>` : "");
   }
-  document.querySelectorAll(".share-tab").forEach((b) => {
-    b.addEventListener("click", () => setShareTab(b.dataset.shareTab));
-  });
-  document.querySelectorAll('input[name="share-kind"]').forEach((r) => {
-    r.addEventListener("change", renderShareForm);
-  });
-  for (const id of ["#share-ttl", "#share-download-limit", "#share-password"]) {
-    $(id)?.addEventListener("input", shareOptionsSummary);
-    $(id)?.addEventListener("change", shareOptionsSummary);
-  }
-  $("#share-to-sync")?.addEventListener("click", () => {
-    const chosen = chosenChips($("#share-recipients"));
-    closeShareModal();
-    openSyncModal(chosen[0] || state.selectedPeer || null);
-  });
-  $("#share-recipients")?.addEventListener("change", (e) => {
-    const box = e.target.closest('input[type="checkbox"]');
-    if (!box) return;
-    state.shareChosen = state.shareChosen || new Set();
-    if (box.checked) state.shareChosen.add(box.value);
-    else state.shareChosen.delete(box.value);
-  });
-  function updateShareFilesHint() {
-    const files = [...($("#share-files")?.files || [])];
-    const hint = $("#share-files-hint");
-    if (!hint) return;
-    hint.textContent = !files.length
-      ? "A private copy is shared, so you can move or edit the originals."
-      : files.length <= 3
-        ? files.map((f) => f.name).join(", ")
-        : `${files.length} files: ${files.slice(0, 2).map((f) => f.name).join(", ")} and ${files.length - 2} more`;
-  }
-  $("#share-files")?.addEventListener("change", updateShareFilesHint);
-  const openSharePw = () => {
-    const { ownerHash, grantId } = state.shareListing;
-    if (ownerHash && grantId) requestShareListing(ownerHash, grantId, $("#share-open-password")?.value || "");
-    setInputValue("share-open-password", "");
-  };
-  $("#share-open-submit")?.addEventListener("click", openSharePw);
-  $("#share-open-password")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") openSharePw();
-  });
-  setupModalClose($("#share-modal"), closeShareModal);
   $("#media-lightbox-close")?.addEventListener("click", closeMediaLightbox);
   setupModalClose($("#media-lightbox"), closeMediaLightbox);
   $("#media-zoom-in")?.addEventListener("click", () => setMediaZoom(0.25));

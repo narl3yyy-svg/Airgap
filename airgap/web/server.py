@@ -9,7 +9,6 @@ from aiohttp import web
 from airgap.core.messaging.constants import WEB_PORT
 from airgap.core.node import AirgapNode
 from airgap.routes.api import register_api_routes
-from airgap.routes.share import register_share_routes
 from airgap.routes.ws import broadcast_event, register_ws_routes
 from airgap.utils.android_notify import post_android_notification
 from airgap.utils.logging import get_logger
@@ -57,7 +56,6 @@ def create_app(node: AirgapNode, *, token: str | None = None) -> web.Application
     app.router.add_get("/static/{name}", static_file)
 
     register_api_routes(app, node)
-    register_share_routes(app, node)
     register_ws_routes(app, node)
 
     def notify_if_no_ui(title: str, body: str, tag: str) -> None:
@@ -158,9 +156,6 @@ def create_app(node: AirgapNode, *, token: str | None = None) -> web.Application
                 f"sync-{sync.get('id', '')}",
             )
         if kind in (
-            "share_offer",
-            "share_listing",
-            "share_revoked",
             "contact_request",
             "paired",
             "call_signal",

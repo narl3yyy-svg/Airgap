@@ -1,12 +1,9 @@
-"""Airgap node — ties messaging backend to web server and share sessions."""
+"""Airgap node — ties the messaging backend to the web server."""
 
 from __future__ import annotations
 
 import contextlib
-import secrets
 import time
-import uuid
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +11,6 @@ from airgap import __version__
 from airgap.core.messaging.backend import MessagingBackend, NodeConfig
 from airgap.core.settings import AppSettings
 from airgap.core.trusted import TrustedPeer
-from airgap.utils.files import walk_directory
 from airgap.utils.logging import get_logger
 from airgap.utils.update_check import installed_version
 
@@ -23,36 +19,13 @@ log = get_logger(__name__)
 CALL_RING_SECONDS = 45.0  # same as the web UI's ring timeout
 
 
-@dataclass
-class ShareSession:
-    id: str
-    path: Path
-    token: str
-    owner_hash: str
-    created: float = field(default_factory=time.time)
-    expires: float = field(default_factory=lambda: time.time() + 7200)
-
-    def is_valid(self, token: str) -> bool:
-        return secrets.compare_digest(self.token, token) and time.time() < self.expires
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "id": self.id,
-            "path": str(self.path),
-            "owner_hash": self.owner_hash,
-            "created": self.created,
-            "expires": self.expires,
-        }
-
-
 class AirgapNode:
-    """Top-level node combining messaging, sharing, and optional hub connectivity."""
+    """Top-level node: the messaging backend, its settings and the web clients."""
 
     def __init__(self, config: NodeConfig, settings: AppSettings) -> None:
         self.config = config
         self.settings = settings
         self.backend = MessagingBackend(config)
-        self._share_sessions: dict[str, ShareSession] = {}
         self._ws_clients: set[Any] = set()
         # The incoming call ringing right now: its signals are kept so a page
         # opened from the ringing notification still gets the call.
@@ -208,39 +181,6 @@ class AirgapNode:
             self.backend._pq_key_ok(hash_id, link.pq_public)
         self.backend.discovery.remove(hash_id)
         return self.backend.trusted_view(hash_id)
-
-    def create_share_session(self, folder: Path | None, owner_hash: str) -> ShareSession:
-        root = folder or self.settings.resolved_shared_folder()
-        session = ShareSession(
-            id=uuid.uuid4().hex[:16],
-            path=root.resolve(),
-            token=secrets.token_urlsafe(32),
-            owner_hash=owner_hash,
-        )
-        self._share_sessions[session.id] = session
-        return session
-
-    def get_share_session(self, session_id: str) -> ShareSession | None:
-        session = self._share_sessions.get(session_id)
-        if session and time.time() >= session.expires:
-            del self._share_sessions[session_id]
-            return None
-        return session
-
-    def list_share(self, session_id: str, token: str) -> list[dict[str, object]] | None:
-        session = self.get_share_session(session_id)
-        if not session or not session.is_valid(token):
-            return None
-        return walk_directory(session.path)
-
-    def resolve_share_path(self, session_id: str, token: str, rel_path: str) -> Path | None:
-        session = self.get_share_session(session_id)
-        if not session or not session.is_valid(token):
-            return None
-        target = (session.path / rel_path).resolve()
-        if not target.is_relative_to(session.path):
-            return None
-        return target
 
     def status(self) -> dict[str, Any]:
         return {

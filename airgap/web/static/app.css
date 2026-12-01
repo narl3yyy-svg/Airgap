@@ -1794,31 +1794,6 @@ html, body { touch-action: pan-x pan-y; }
 .net-status.ok { color: var(--success, #3ecf8e); }
 .transport-badge.connecting { background: rgba(240, 180, 60, 0.15); color: #f0b43c; }
 
-/* ── Share window ── */
-.share-tabs { display: flex; gap: 0.4rem; flex-wrap: wrap; margin: 0.25rem 0 0.9rem; }
-.share-tab {
-  padding: 0.4rem 0.75rem; font-size: 0.8rem; border-radius: 8px;
-  border: 1px solid var(--border); background: transparent; color: var(--text-muted); cursor: pointer;
-}
-.share-tab.active { background: var(--accent-dim); border-color: var(--accent); color: #fff; }
-.share-count {
-  display: inline-block; min-width: 1.2em; padding: 0 0.35em; margin-left: 0.2em;
-  border-radius: 999px; background: var(--accent); color: #fff; font-size: 0.7rem; text-align: center;
-}
-.share-panel { display: flex; flex-direction: column; gap: 0.2rem; max-height: 62vh; overflow-y: auto; }
-.share-panel .field-label { font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); }
-.share-panel .field-row input[type="text"] { flex: 1; min-width: 0; }
-.share-recipients {
-  display: flex; flex-direction: column; gap: 0.15rem; max-height: 12rem; overflow-y: auto;
-  border: 1px solid var(--border); border-radius: 8px; padding: 0.35rem 0.5rem; margin: 0.4rem 0 0.2rem;
-}
-.share-recipient { display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; padding: 0.2rem 0; cursor: pointer; }
-.share-recipient span:nth-of-type(1) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.share-later { font-size: 0.7rem; color: var(--text-muted); }
-.share-grant-btn { display: flex; flex-direction: column; align-items: flex-start; gap: 0.15rem; }
-.share-grant-btn.active { border-color: var(--accent); }
-#share-password-row { margin: 0.5rem 0; }
-#share-password-row input { flex: 1; min-width: 0; }
 .contact-check { margin: 0.6rem 0; }
 .contact-check-result { margin-top: 0.5rem; font-size: 0.8rem; line-height: 1.4; }
 .contact-check-result ul { margin: 0.35rem 0; padding-left: 1rem; }
@@ -2141,25 +2116,6 @@ mark.search-hit.current { background: #f5a623; color: #0c0e14; }
 }
 .file-drop-text { flex: 1; min-width: 10rem; font-size: 0.8rem; color: var(--text-secondary); overflow-wrap: anywhere; }
 
-/* ── Share window ── */
-.share-window { display: flex; flex-direction: column; gap: 0.6rem; max-height: 88vh; }
-.share-window .share-tabs { margin: 0; }
-.share-window .share-panel { max-height: none; flex: 1; min-height: 0; }
-.share-readonly-note {
-  display: flex; gap: 0.6rem; align-items: flex-start; margin: 0 0 0.2rem;
-  padding: 0.6rem 0.75rem; border-radius: 10px; background: var(--accent-soft);
-  font-size: 0.8rem; line-height: 1.45; color: var(--text-secondary);
-}
-.share-readonly-note svg { width: 18px; height: 18px; flex-shrink: 0; color: var(--accent); margin-top: 1px; }
-.share-options summary { cursor: pointer; display: flex; align-items: baseline; gap: 0.5rem; flex-wrap: wrap; list-style: none; }
-.share-options summary::-webkit-details-marker { display: none; }
-.share-options summary::before { content: "▸"; color: var(--text-muted); font-size: 0.75rem; }
-.share-options[open] summary::before { content: "▾"; }
-.share-options-sum { font-size: 0.76rem; color: var(--text-muted); }
-.share-options[open] > :not(summary) { margin-top: 0.6rem; }
-.share-submit-row { display: flex; justify-content: flex-end; padding-top: 0.6rem; border-top: 1px solid var(--border); }
-.share-submit-row .action-btn { min-width: 8rem; }
-
 /* ── Synced folders window ── */
 .sync-window { display: flex; flex-direction: column; gap: 0.6rem; width: min(680px, 100%); max-height: 88vh; overflow: hidden; }
 .sync-intro { font-size: 0.82rem; line-height: 1.45; color: var(--text-secondary); margin: 0; }
@@ -2239,16 +2195,16 @@ mark.search-hit.current { background: #f5a623; color: #0c0e14; }
 .sync-empty { text-align: center; padding: 1.5rem 1rem; color: var(--text-secondary); display: flex; flex-direction: column; align-items: center; gap: 0.4rem; }
 .sync-empty small { color: var(--text-muted); font-size: 0.8rem; }
 @media (max-width: 560px) {
-  .sync-window, .share-window { max-height: 92vh; }
+  .sync-window { max-height: 92vh; }
   .sync-folder-actions .danger-btn { margin-left: 0; }
   .step { gap: 0.55rem; }
 }
 /* Buttons in these windows size to their text; the main one is solid. */
-.picker-card .action-btn, .sync-window .action-btn, .share-window .action-btn { width: auto; }
-.picker-card .action-btn:not(.small), .sync-window .action-btn:not(.small), .share-window .action-btn:not(.small) {
+.picker-card .action-btn, .sync-window .action-btn { width: auto; }
+.picker-card .action-btn:not(.small), .sync-window .action-btn:not(.small) {
   padding: 0.5rem 1rem;
 }
-.picker-card .action-btn.small, .sync-window .action-btn.small, .share-window .action-btn.small { padding: 0.35rem 0.75rem; }
+.picker-card .action-btn.small, .sync-window .action-btn.small { padding: 0.35rem 0.75rem; }
 .action-btn.primary-action:hover { background: var(--accent-hover); color: #fff; }
 .picker-new input, .step-body input[type="text"], .step-body input[type="password"],
 .sync-invite input[type="text"], .share-options input, .share-options select,
@@ -2263,3 +2219,16 @@ mark.search-hit.current { background: #f5a623; color: #0c0e14; }
 .share-options .field-row { align-items: flex-start; }
 .update-bar { background: var(--accent); color: #fff; }
 .update-bar button { background: #fff; color: var(--accent); border-color: #fff; }
+
+/* ── Synced folders: its own button at the top of the sidebar ── */
+.sync-top-btn {
+  display: flex; align-items: center; gap: 0.6rem; width: calc(100% - 2rem); margin: 0 1rem 0.75rem;
+  padding: 0.65rem 0.85rem; border-radius: var(--radius-sm); cursor: pointer; font: inherit;
+  background: var(--surface); border: 1px solid var(--border-strong); color: var(--text); text-align: left;
+}
+.sync-top-btn:hover { border-color: var(--accent); background: var(--surface-hover); }
+.sync-top-btn svg { width: 18px; height: 18px; color: var(--accent); flex-shrink: 0; }
+.sync-top-label { flex: 1; font-weight: 600; font-size: 0.88rem; }
+.sync-top-meta { font-size: 0.75rem; color: var(--text-muted); }
+.sync-top-btn.has-invite { border-color: var(--accent); background: var(--accent-soft); }
+.sync-top-btn.has-invite .sync-top-meta { color: var(--accent); font-weight: 600; }

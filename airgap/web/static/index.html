@@ -31,6 +31,11 @@
 <div class="me-hash me-onion hidden" id="me-onion" role="button" tabindex="0" title="Your Tor address — click to copy"></div>
 </div>
 </div>
+<button type="button" class="sync-top-btn" id="btn-sync-top" title="Folders kept the same on your devices and your contacts'">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/></svg>
+<span class="sync-top-label">Synced folders</span>
+<span class="sync-top-meta" id="sync-top-meta"></span>
+</button>
 <div class="search-wrap">
 <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
 <input type="search" id="peer-search" placeholder="Search peers…" autocomplete="off" />
@@ -138,9 +143,6 @@
 <button class="icon-btn" id="btn-sync-folder" type="button" title="Synced folders: edit a folder together" aria-label="Synced folders">
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/></svg>
 </button>
-<button class="icon-btn" id="btn-share-folder" type="button" title="Share files or a folder (view only)" aria-label="Share files or a folder">
-<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-</button>
 <button class="icon-btn" id="btn-send-folder-peer" type="button" title="Send folder" aria-label="Send folder">
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2z"/><path d="M12 11v6M9 14h6"/></svg>
 </button>
@@ -220,7 +222,7 @@
 </div>
 <div class="settings-panel" data-panel="privacy">
 <p class="hint">Your keys, contacts, chats and settings are stored encrypted on this device. On Android the key is kept by the phone's secure hardware (Keystore), so a copy of the app's files is useless anywhere else.</p>
-<p class="hint">Only verified contacts can call you, send you files, share folders or sync one with you; others can chat until you verify them. Paired in person (QR code or NFC tap) = verified. For anyone else, open their chat, tap the shield next to their name and compare the numbers.</p>
+<p class="hint">Only verified contacts can call you, send you files or sync a folder with you; others can chat until you verify them. Paired in person (QR code or NFC tap) = verified. For anyone else, open their chat, tap the shield next to their name and compare the numbers.</p>
 <fieldset class="settings-group hidden" id="phone-privacy">
 <legend>This phone</legend>
 <label class="field checkbox-field">
@@ -490,94 +492,6 @@
 <a class="file-download media-lightbox-download" id="media-lightbox-download" href="#" download>Download</a>
 </div>
 </div>
-<div class="modal-overlay" id="share-modal">
-<div class="modal-card wide share-window" role="dialog" aria-labelledby="share-title">
-<div class="picker-head">
-<h3 id="share-title">Share files</h3>
-<button type="button" class="icon-btn small" id="share-close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
-</div>
-<div class="share-tabs" role="tablist">
-<button type="button" class="share-tab active" data-share-tab="new" role="tab">New share</button>
-<button type="button" class="share-tab" data-share-tab="incoming" role="tab">Shared with me <span id="share-incoming-count" class="share-count hidden"></span></button>
-<button type="button" class="share-tab" data-share-tab="mine" role="tab">My shares <span id="share-mine-count" class="share-count hidden"></span></button>
-</div>
-<div class="share-panel" data-share-panel="new">
-<p class="share-readonly-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg><span>View and download only: the people you share with can't add, change or delete anything. To work on a folder together, use a <button type="button" class="link-btn" id="share-to-sync">synced folder</button>.</span></p>
-<div class="step"><span class="step-num">1</span><div class="step-body">
-<span class="step-title">What to share</span>
-<div class="segmented" role="radiogroup" aria-label="What to share">
-<label><input type="radio" name="share-kind" value="folder" checked /><span>A folder</span></label>
-<label><input type="radio" name="share-kind" value="files" /><span>Files</span></label>
-</div>
-<div id="share-folder-field">
-<div class="field-row">
-<input type="text" id="share-folder" placeholder="Choose a folder" readonly />
-<button type="button" class="action-btn small secondary" data-browse="share-folder">Choose…</button>
-</div>
-</div>
-<div class="hidden" id="share-files-field">
-<label class="file-drop" for="share-files">
-<input type="file" id="share-files" multiple />
-<span class="file-drop-btn">Pick files…</span>
-<span class="file-drop-text" id="share-files-hint">A private copy is shared, so you can move or edit the originals.</span>
-</label>
-</div>
-</div></div>
-<div class="step"><span class="step-num">2</span><div class="step-body">
-<span class="step-title">Share with</span>
-<div id="share-recipients" class="chip-picker"></div>
-<small class="step-hint">Someone who isn't connected right now gets it the next time they are.</small>
-</div></div>
-<div class="step"><span class="step-num">3</span><div class="step-body">
-<details class="share-options" id="share-readonly-options">
-<summary><span class="step-title">Options</span> <span class="share-options-sum" id="share-options-sum"></span></summary>
-<label class="field"><span>Name they see</span>
-<input type="text" id="share-label" maxlength="128" placeholder="e.g. Holiday photos (optional)" autocomplete="off" />
-</label>
-<div class="field-row">
-<label class="field grow"><span>Available for</span>
-<select id="share-ttl">
-<option value="5m">5 minutes</option>
-<option value="1h">1 hour</option>
-<option value="1d" selected>1 day</option>
-<option value="1w">1 week</option>
-<option value="forever">Until I stop it</option>
-</select>
-</label>
-<label class="field grow"><span>Downloads per person</span>
-<select id="share-download-limit">
-<option value="unlimited" selected>Unlimited</option>
-<option value="1">1</option>
-<option value="2">2</option>
-<option value="5">5</option>
-<option value="10">10</option>
-<option value="25">25</option>
-</select>
-</label>
-</div>
-<label class="field"><span>Password</span>
-<input type="password" id="share-password" maxlength="256" autocomplete="new-password" placeholder="None" />
-<small>They must type it to open the share; tell them another way. 5 wrong tries lock it for 10 minutes.</small>
-</label>
-</details>
-</div></div>
-<div class="share-submit-row">
-<button type="button" class="action-btn primary-action" id="share-submit">Share</button>
-</div>
-</div>
-<div class="share-panel hidden" data-share-panel="incoming">
-<div id="share-incoming-list" class="share-grants-list"></div>
-<div id="share-password-row" class="field-row hidden">
-<input type="password" id="share-open-password" placeholder="Password for this share" autocomplete="off" />
-<button type="button" class="action-btn small" id="share-open-submit">Open</button>
-</div>
-<div id="share-entries" class="share-entries"></div>
-</div>
-<div class="share-panel hidden" data-share-panel="mine">
-<div id="share-mine-list" class="share-grants-list"></div>
-</div>
-</div>
-</div>
 <div class="modal-overlay" id="group-modal" aria-hidden="true">
 <div class="modal-card">
 <h3 id="group-modal-title">New group</h3>
@@ -754,6 +668,7 @@
 <p class="sync-intro">One folder, the same on everyone's device. Everyone in it can add, change and delete files; a change reaches the others within seconds and shows who made it and when. End-to-end encrypted.</p>
 <div class="sync-scroll">
 <div id="sync-invites" class="sync-invites" aria-live="polite"></div>
+<div class="sync-list" id="sync-list" aria-live="polite"></div>
 <button type="button" class="action-btn sync-new-toggle" id="sync-new-toggle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>New synced folder</button>
 <form class="sync-new hidden" id="sync-new-form" autocomplete="off">
 <div class="step"><span class="step-num">1</span><div class="step-body">
@@ -774,7 +689,6 @@
 <button type="submit" class="action-btn primary-action" id="sync-new-start">Start syncing</button>
 </div>
 </form>
-<div class="sync-list" id="sync-list" aria-live="polite"></div>
 </div>
 </div>
 </div>
@@ -829,7 +743,6 @@
 <button type="button" class="contact-menu-item" data-action="copy-hash">Copy hash ID</button>
 <button type="button" class="contact-menu-item" data-action="send-folder">Send folder…</button>
 <button type="button" class="contact-menu-item" data-action="edit">Edit contact…</button>
-<button type="button" class="contact-menu-item" data-action="share">Share folder (E2EE)</button>
 <button type="button" class="contact-menu-item" data-action="sync">Sync a folder…</button>
 <button type="button" class="contact-menu-item" data-action="block">Block contact</button>
 <button type="button" class="contact-menu-item danger" data-action="delete">Delete contact</button>

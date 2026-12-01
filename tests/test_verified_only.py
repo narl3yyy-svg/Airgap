@@ -56,17 +56,16 @@ async def test_unverified_contacts_can_chat_but_not_call_or_send_files(tmp_path:
             for e in a_events))
         assert not any(e.get("kind") == "call_signal" for e in b_events)
 
-        # A folder share offer and a sync invite are refused too.
+        # A sync invite is refused too.
         link = a.get_link(bh)
         assert link is not None
         for msg_type, body in (
-            (MessageType.SHARE_LIST, {"action": "offer", "grant_id": "g1", "label": "Docs"}),
             (MessageType.SYNC, {"op": "invite", "id": "s1", "name": "Docs"}),
         ):
             packet = a._seal(link, msg_type, encode_payload(body))
             await a._send_raw(link.transport_peer_id, link.transport, packet)
         assert await wait_for(lambda: {e.get("what") for e in b_events} >= {
-            "a file", "a call", "a shared folder", "a folder sync"})
+            "a file", "a call", "a folder sync"})
 
         # Once verified (numbers compared), files come through.
         b.verify_contact(ah, confirm=True)
