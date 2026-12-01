@@ -24,6 +24,8 @@
   const CONNECT_TIMEOUT_MS = 45000;
   const RADIO_CONNECT_TIMEOUT_MS = 90000;  // call setup over a radio is slow
   const RADIO_AUDIO_BITRATE = 8000;  // bit/s
+  const SCREEN_BITRATE = 2_000_000;  // bit/s: a shared screen (sharp at 1080p, 15 fps)
+  const CAMERA_BITRATE = 1_500_000;  // bit/s: the camera
 
   const call = {
     id: null,
@@ -354,8 +356,14 @@
    * replaced, no renegotiation), so a video call can switch camera <-> screen
    * at any time; the other side just sees a different picture. */
   async function openScreen() {
+    // At most 1080p and 15 frames a second: a full 4K desktop at 30 fps is
+    // far more than a call's connection carries, and the picture froze or
+    // never arrived on the other side.
     const stream = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: { ideal: 15, max: 30 } }, audio: false,
+      video: {
+        width: { max: 1920 }, height: { max: 1080 }, frameRate: { ideal: 12, max: 15 },
+      },
+      audio: false,
     });
     const track = stream.getVideoTracks()[0];
     if (!track) throw new Error("No screen was picked");
@@ -363,10 +371,55 @@
     return track;
   }
 
-  async function useVideoTrack(track) {
+  /** The sender of the call's video slot (every call has one, see videoSlot). */
+  function videoSender() {
+    const pc = call.pc;
+    if (!pc) return null;
+    const viaTrack = pc.getSenders().find((s) => s.track?.kind === "video");
+    if (viaTrack) return viaTrack;
+    const tr = pc.getTransceivers?.().find((t) => t.receiver?.track?.kind === "video"
+      && t.direction !== "stopped" && !t.stopped);
+    return tr?.sender || null;
+  }
+
+  /** Every call carries a video slot both ways, even a voice call or one
+   *  answered with voice only: either side can then start sharing its screen
+   *  (or its camera) at any time by swapping the track in, without a new
+   *  negotiation. Nothing is sent while the slot has no track. */
+  function videoSlot(pc) {
+    const trs = pc.getTransceivers?.() || [];
+    const video = trs.filter((t) => t.receiver?.track?.kind === "video");
+    if (!video.length && call.role === "caller") {
+      try { pc.addTransceiver("video", { direction: "sendrecv" }); } catch (_) { /* old WebView */ }
+      return;
+    }
+    for (const t of video) {
+      if (t.direction === "recvonly" || t.direction === "inactive") {
+        try { t.direction = "sendrecv"; } catch (_) { /* old WebView */ }
+      }
+    }
+  }
+
+  /** Keep the screen inside what the connection carries: a cap on the rate,
+   *  and frames dropped before the picture is made blurry (text stays sharp). */
+  async function tuneVideoSender(sender, screen) {
+    if (!sender?.getParameters) return;
+    try {
+      const params = sender.getParameters();
+      params.encodings = params.encodings?.length ? params.encodings : [{}];
+      params.encodings.forEach((e) => {
+        e.maxBitrate = screen ? SCREEN_BITRATE : CAMERA_BITRATE;
+        if (screen) e.maxFramerate = 15;
+        else delete e.maxFramerate;
+      });
+      params.degradationPreference = screen ? "maintain-resolution" : "balanced";
+      await sender.setParameters(params);
+    } catch (_) { /* older WebView: the browser's own limits apply */ }
+  }
+
+  async function useVideoTrack(track, { screen = false } = {}) {
     const old = call.local?.getVideoTracks()[0];
-    const sender = call.pc?.getSenders().find((s) => s.track === old)
-      || call.pc?.getSenders().find((s) => s.track?.kind === "video");
+    const sender = videoSender();
     if (old) {
       old.onended = null;
       old.stop();
@@ -377,6 +430,7 @@
       call.local.addTrack(track);
     }
     try { await sender?.replaceTrack(track || null); } catch (_) { /* keeps the old sender state */ }
+    if (track) await tuneVideoSender(sender, screen);
     const lv = $("#call-local-video");
     if (lv) {
       lv.srcObject = null;
@@ -386,7 +440,11 @@
   }
 
   function showSharing() {
-    $("#call-overlay")?.classList.toggle("screen-sharing", call.sharing);
+    const ov = $("#call-overlay");
+    ov?.classList.toggle("screen-sharing", call.sharing);
+    // A voice call shows pictures while one of you shares a screen.
+    ov?.classList.toggle("video", call.video || call.sharing || !!call.remoteVideo);
+    if (call.sharing) ov?.classList.add("local-on");
     const b = $("#call-share-screen");
     if (b) {
       b.classList.toggle("active", call.sharing);
@@ -403,7 +461,7 @@
   }
 
   async function toggleScreen() {
-    if (!call.pc || !call.local || call.switching || !call.video) return;
+    if (!call.pc || !call.local || call.switching) return;
     call.switching = true;
     try {
       if (!call.sharing) {
@@ -416,16 +474,24 @@
           }
           return;
         }
-        await useVideoTrack(track);
+        if (!videoSender()) {
+          track.stop();
+          app().toast?.("Screen sharing needs Airgap 0.18.3 or newer on both devices", "error");
+          return;
+        }
+        await useVideoTrack(track, { screen: true });
         call.sharing = true;
         call.cameraOff = false;
         stopWhenEnded(track);
       } else {
         call.sharing = false;
         let track = null;
-        try { track = (await openCamera(call.facing)).getVideoTracks()[0] || null; } catch (_) { /* no camera */ }
-        await useVideoTrack(track);
+        if (call.video) {
+          try { track = (await openCamera(call.facing)).getVideoTracks()[0] || null; } catch (_) { /* no camera */ }
+        }
+        await useVideoTrack(track);  // (a voice call goes back to no picture)
         if (track) track.enabled = !call.cameraOff;
+        if (!call.video) $("#call-overlay")?.classList.remove("local-on");
       }
     } finally {
       call.switching = false;
@@ -549,7 +615,7 @@
       ringTimer: null, muted: false, cameraOff: false, speaker: false,
       startedAt: 0, lostAt: 0, recoverTimer: null, restarting: false, facing: "user", switching: false,
       narrow: false, connectTimer: null, healthTimer: null, recovering: false, latencyTimer: null,
-      sharing: false,
+      sharing: false, remoteVideo: false,
     });
     $("#call-overlay")?.classList.remove("rear-camera", "screen-sharing");
     $("#call-share-screen")?.classList.remove("active");
@@ -630,7 +696,17 @@
     };
     pc.ontrack = (ev) => {
       if (!call.remote) call.remote = new MediaStream();
-      call.remote.addTrack(ev.track);
+      if (!call.remote.getTracks().includes(ev.track)) call.remote.addTrack(ev.track);
+      if (ev.track.kind === "video") {
+        // Their screen (or camera) starts or stops: in a voice call the
+        // picture is shown only while it comes.
+        ev.track.onunmute = () => { call.remoteVideo = true; showSharing(); kickRemoteVideo(); };
+        ev.track.onmute = () => {
+          call.remoteVideo = false;
+          if (!call.video) $("#call-overlay")?.classList.remove("remote-playing");
+          showSharing();
+        };
+      }
       // Sound comes from the <audio> element; the <video> stays muted so the
       // voice isn't played twice. play() is explicit: autoplay alone is not
       // enough on Android WebView (it showed a play button and no sound).
@@ -679,6 +755,15 @@
     return pc;
   }
 
+  /** A picture that starts after the call did (a screen swapped in): make
+   *  the player pick it up (some WebViews stay on the first, empty frame). */
+  function kickRemoteVideo() {
+    const rv = $("#call-remote-video");
+    if (!rv || !call.remote) return;
+    if (rv.srcObject !== call.remote) rv.srcObject = call.remote;
+    rv.play?.().catch(() => {});
+  }
+
   function attachLocal(stream) {
     call.local = stream;
     // Calls always start with the microphone (and camera) on.
@@ -693,10 +778,11 @@
       lv.muted = true;
     }
     stream.getTracks().forEach((t) => call.pc.addTrack(t, stream));
+    videoSlot(call.pc);
     // Only now: before the camera is open, browsers list at most one camera
     // (privacy), so a check made earlier hid the button on a phone answering.
     if (call.video) showSwitchIfTwoCameras();
-    $("#call-share-screen")?.classList.toggle("hidden", !(call.video && canShareScreen()));
+    $("#call-share-screen")?.classList.toggle("hidden", !(canShareScreen() && !call.narrow));
   }
 
   /* ── Surviving a network switch ──
@@ -979,6 +1065,7 @@
           return;  // answer to an older restart offer
         }
         if (call.narrow) await limitAudioBitrate(call.pc);
+        if (call.sharing) await tuneVideoSender(videoSender(), true);
         await flushIce();
         break;
       case "reoffer":

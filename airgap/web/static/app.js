@@ -157,6 +157,8 @@
       filename: live?.filename || meta.filename,
       ask: live?.metadata ? !!live.metadata.ask : !!meta.ask,
       waiting: live?.metadata ? !!live.metadata.waiting : !!meta.waiting,
+      unpacked_to: live?.metadata?.unpacked_to || meta.unpacked_to || "",
+      is_folder_lode: !!(live?.metadata?.is_folder_lode || meta.is_folder_lode),
     };
   }
 
@@ -631,9 +633,15 @@
     const stateLabel = data.state || "transferring";
     if (stateLabel === "cancelled") return "Transfer cancelled";
     if (stateLabel === "failed" && data.reason === "not_verified") {
-      return "Not accepted: verify each other first (shield next to their name)";
+      return "Not accepted: they haven't verified you yet. Verify each other to send files";
+    }
+    if (stateLabel === "failed" && data.reason === "no_space") {
+      return "Not accepted: their device is out of space";
     }
     if (stateLabel === "failed") return "Transfer failed";
+    if (stateLabel === "complete" && data.unpacked_to) {
+      return `${formatBytes(size)} · unpacked to ${data.unpacked_to}`;
+    }
     if (stateLabel === "complete") return `${formatBytes(size)} · complete`;
     if (data.ask) return `${formatBytes(size)} · tap Download to receive`;
     if (data.waiting) return `${formatBytes(size)} · waiting for them to tap Download`;
@@ -812,10 +820,30 @@
           const who = peerByHash(data.hash_id)?.name || data.hash_id?.slice(0, 8) || "A contact";
           notifyUser(
             "Not verified",
-            `Refused ${data.what || "something"} from ${who}: only verified contacts can call you `
-              + "or send files. Verify them with the shield next to their name.",
-            { tag: `unverified-${data.hash_id}` }
+            `${who} tried to send you ${data.what || "something"}, but you haven't verified them yet`,
+            { tag: `unverified-${data.hash_id}`, inApp: false }
           );
+          promptVerify(data.hash_id,
+            `${who} tried to send you ${data.what || "something"}. It was refused because you `
+            + "haven't verified them yet.\n\nCompare safety numbers with them (in person or on a "
+            + "call). Once you've both verified each other, files, calls, shares and synced folders work.",
+            { force: true });
+          break;
+        }
+        case "verify_status": {
+          const peer = peerByHash(data.hash_id);
+          if (peer) {
+            peer.verified_me = !!data.verified_me;
+            peer.verified = !!data.verified;
+          }
+          if (data.verified_me && !data.verified) {
+            const who = peer?.name || data.name || "A contact";
+            promptVerify(data.hash_id,
+              `${who} verified you.\n\nCheck the safety numbers too, so you can send each other `
+              + "files, call, share and sync folders.");
+          } else if (data.verified_me && data.verified) {
+            toast(`${peer?.name || data.name || "Contact"} verified you too: files and calls work both ways`);
+          }
           break;
         }
         case "messages_removed":
@@ -827,10 +855,7 @@
         case "sync_update":
           // (Any folder: on the owner's device a change from one contact shows
           // in the same folder's list with the others.)
-          if (state.syncPeer) loadSyncs();
-          if ($("#share-modal")?.classList.contains("open")) {
-            loadShareSyncs().then(renderShareGrants);
-          }
+          if (syncModalOpen()) loadSyncs();
           break;
         case "contact_request":
           loadPeers();
@@ -1792,9 +1817,15 @@
     const verified = !!info.verified;
     const status = $("#verify-status");
     if (status) {
+      const peer = (state.trusted || []).find((p) => p.hash_id === state.verifyTarget);
+      const them = peer?.name || "They";
+      const back = peer?.verified_me
+        ? ` ${them} verified you too: files and calls work both ways.`
+        : ` Now ${them} has to verify you too (they get a prompt): until then they can't receive your files.`;
+      const before = peer?.verified_me ? ` ${them} already verified you.` : "";
       status.textContent = !info.available
         ? "Connect with this contact once to see your safety number."
-        : verified ? "✓ Verified: these are their real keys." : "Not verified yet.";
+        : verified ? `✓ Verified: these are their real keys.${back}` : `Not verified yet.${before}`;
       status.classList.toggle("ok", verified);
     }
     const number = $("#verify-number");
@@ -1815,6 +1846,40 @@
     $("#verify-confirm")?.classList.toggle("hidden", !info.available || verified);
     $("#verify-remove")?.classList.toggle("hidden", !verified);
     setPeerVerified(state.verifyTarget, verified);
+  }
+
+  /** Ask the user to verify a contact (one prompt per contact per session
+   *  unless ``force``: something of theirs was just refused). */
+  async function promptVerify(hashId, message, { force = false } = {}) {
+    if (!hashId) return;
+    state.verifyPrompted ||= new Set();
+    if (!force && state.verifyPrompted.has(hashId)) return;
+    state.verifyPrompted.add(hashId);
+    if (await ask(message, { ok: "Verify now", cancel: "Later" })) openVerify(hashId);
+  }
+
+  /** Before sending files (or a folder) to a contact: files are refused unless
+   *  they have verified *you*. Says so once, and offers to verify now. True to
+   *  go ahead with the send. */
+  async function readyToSend(hashId) {
+    const peer = (state.trusted || []).find((p) => p.hash_id === hashId);
+    if (!peer || peer.verified_me) return true;
+    state.sendWarned ||= new Set();
+    if (state.sendWarned.has(hashId)) return true;
+    state.sendWarned.add(hashId);
+    const name = peer.name || "This contact";
+    const verifyNow = await ask(
+      `${name} hasn't verified you yet, so their Airgap will refuse files from you.\n\n`
+      + (peer.verified
+        ? `Ask ${name} to tap the shield next to your name and compare safety numbers.`
+        : `Verify ${name} now (compare safety numbers): they then get a prompt to verify you back.`),
+      { ok: peer.verified ? "Show numbers" : "Verify now", cancel: "Send anyway" },
+    );
+    if (verifyNow) {
+      openVerify(hashId);
+      return false;
+    }
+    return true;
   }
 
   async function openVerify(hashId) {
@@ -2598,6 +2663,7 @@
       toast(`Zipping ${name}…`);
       return !!(await sendToGroup(hashId, folderPath, { folder: true, label: `${name}.zip` }));
     }
+    if (!(await readyToSend(hashId))) return false;
     if (!isPeerLinked(hashId)) {
       toast(`Connecting to ${peerName || "peer"}…`);
       await connectPeer(hashId, false);
@@ -2624,14 +2690,13 @@
 
   function openFolderSendPicker(hashId, peerName) {
     state.folderSendTarget = { hashId, peerName };
-    state.folderTarget = "folder-send";
-    browseFolder(null);
-    openModal($("#folder-modal"));
+    openFolderPicker("folder-send");
   }
 
   async function sendDroppedFiles(files, hashId, peerName) {
     const list = [...files].filter((f) => f && f.size >= 0);
     if (!list.length) return;
+    if (!groupById(hashId) && !(await readyToSend(hashId))) return;
     if (list.length === 1) {
       await sendFileToPeer(list[0], hashId, peerName);
       return;
@@ -2844,36 +2909,26 @@
     return document.querySelector('input[name="share-kind"]:checked')?.value || "folder";
   }
 
-  function shareEditable() {
-    return shareKind() === "folder" && !!$("#share-editable")?.checked;
+  function shareOptionsSummary() {
+    const ttl = $("#share-ttl");
+    const dl = $("#share-download-limit")?.value || "unlimited";
+    const parts = [
+      `available ${(ttl?.selectedOptions?.[0]?.textContent || "1 day").toLowerCase()}`,
+      dl === "unlimited" ? "unlimited downloads" : `${dl} download${dl === "1" ? "" : "s"} each`,
+      $("#share-password")?.value ? "password" : "no password",
+    ];
+    const el = $("#share-options-sum");
+    if (el) el.textContent = parts.join(" · ");
   }
 
   function renderShareForm() {
     const kind = shareKind();
     $("#share-folder-field")?.classList.toggle("hidden", kind !== "folder");
     $("#share-files-field")?.classList.toggle("hidden", kind !== "files");
-    // Editable (two-way, with who-changed-what) is for folders; the expiry,
-    // download limit and password are for read-only shares.
-    const editable = shareEditable();
-    $("#share-editable-hint")?.classList.toggle("hidden", !editable);
-    $("#share-folder-hint")?.classList.toggle("hidden", editable);
-    $("#share-readonly-options")?.classList.toggle("hidden", editable);
-    const submit = $("#share-submit");
-    if (submit) submit.textContent = editable ? "Share for editing" : "Share";
+    shareOptionsSummary();
     const box = $("#share-recipients");
     if (!box) return;
-    const contacts = (state.trusted || []).filter((p) => !p.blocked);
-    if (!contacts.length) {
-      box.innerHTML = '<div class="empty-hint">No contacts yet — pair with someone first.</div>';
-      return;
-    }
-    const chosen = state.shareChosen || new Set();
-    box.innerHTML = contacts.map((p) => `
-      <label class="share-recipient">
-        <input type="checkbox" value="${escapeHtml(p.hash_id)}" ${chosen.has(p.hash_id) ? "checked" : ""} />
-        <span>${escapeHtml(p.name || p.hash_id.slice(0, 8))}</span>
-        ${isPeerLinked(p.hash_id) ? '<span class="contact-online" title="Connected">●</span>' : '<span class="share-later" title="Gets it when next connected">later</span>'}
-      </label>`).join("");
+    renderContactChips(box, state.shareChosen || new Set());
   }
 
   function renderShareIncoming() {
@@ -2932,97 +2987,9 @@
     });
   }
 
-  /* ── Shared for editing: a two-way folder sync with each contact, whose
-   * Recent changes show who changed what, and when (see sync.py). ── */
-  async function loadShareSyncs() {
-    const { ok, data } = await apiGet("/api/sync", { fallback: [] });
-    state.shareSyncs = ok && Array.isArray(data) ? data : [];
-  }
-
-  async function shareFolderForEditing(recipients) {
-    const path = ($("#share-folder")?.value || "").trim();
-    if (!path) {
-      toast("Choose a folder", "error");
-      return;
-    }
-    const btn = $("#share-submit");
-    if (btn) btn.disabled = true;
-    const name = ($("#share-label")?.value || "").trim();
-    let done = 0;
-    const failed = [];
-    for (const hash of recipients) {
-      const { ok, data } = await apiPost("/api/sync", { recipient_hash: hash, path, name }, { silent: true });
-      if (ok) done += 1;
-      else failed.push(`${peerByHash(hash)?.name || hash.slice(0, 8)}: ${data?.error || "failed"}`);
-    }
-    if (btn) btn.disabled = false;
-    if (done) {
-      toast(`Shared for editing with ${done} contact${done === 1 ? "" : "s"} — they accept it on their device`);
-    }
-    if (failed.length) toast(failed.join(" · "), "error");
-    await loadShareSyncs();
-    renderShareGrants();
-    if (done) setShareTab("mine");
-  }
-
-  function renderShareSyncs() {
-    const syncs = (state.shareSyncs || []).filter((s) => s.state !== "stopped" || s.owner_is_me);
-    const mine = syncs.filter((s) => s.owner_is_me);
-    const theirs = syncs.filter((s) => !s.owner_is_me);
-    // Mine: one card per folder, with everyone it's shared with.
-    const byRoot = new Map();
-    for (const s of mine) {
-      const key = s.root || s.id;
-      if (!byRoot.has(key)) byRoot.set(key, []);
-      byRoot.get(key).push(s);
-    }
-    const mineEl = $("#share-mine-editable");
-    if (mineEl) {
-      mineEl.innerHTML = [...byRoot.values()].map((group) => {
-        const first = group[0];
-        const people = group.map((s) => `<li>
-            <span>${escapeHtml(s.peer_name || s.peer.slice(0, 8))}</span>
-            <span class="share-grant-meta">${syncStatus(s)}</span>
-            <button type="button" class="share-revoke-btn share-manage-btn" data-sync-open="${escapeHtml(s.peer)}" data-sync-name="${escapeHtml(s.peer_name || "")}">Manage</button>
-            <button type="button" class="share-revoke-btn" data-sync-stop="${escapeHtml(s.id)}">Stop</button>
-          </li>`).join("");
-        return `<div class="share-editable-item">
-            <div class="sync-item-head"><span class="sync-item-name">✎ ${escapeHtml(first.name)}</span>
-              <span class="sync-item-path">${escapeHtml(first.root || "")}</span></div>
-            <ul class="share-editable-people">${people}</ul>
-            ${syncActivity(first)}
-          </div>`;
-      }).join("");
-    }
-    const theirsEl = $("#share-incoming-editable");
-    if (theirsEl) {
-      theirsEl.innerHTML = theirs.map((s) => `<div class="share-editable-item">
-          <div class="sync-item-head"><span class="sync-item-name">✎ ${escapeHtml(s.name)}</span>
-            <span class="sync-item-path">from ${escapeHtml(s.peer_name || s.peer.slice(0, 8))}${s.root ? ` · ${escapeHtml(s.root)}` : ""}</span></div>
-          <div class="sync-item-status${s.state === "active" && !s.pending ? " ok" : ""}">${syncStatus(s)}</div>
-          ${syncActivity(s)}
-          <div class="modal-actions sync-actions">
-            <button type="button" class="action-btn small" data-sync-open="${escapeHtml(s.peer)}" data-sync-name="${escapeHtml(s.peer_name || "")}">${s.state === "offered" ? "Accept…" : "Manage"}</button>
-          </div>
-        </div>`).join("");
-    }
-    const setCount = (id, n) => {
-      const el = $(id);
-      if (!el) return;
-      el.textContent = String(n);
-      el.classList.toggle("hidden", !n);
-    };
-    setCount("#share-mine-count", (state.shareGrants.local || []).length + byRoot.size);
-    setCount("#share-incoming-count", (state.shareGrants.remote || []).length + theirs.length);
-    // (Only "nothing shared" when there's no editable folder either.)
-    if (byRoot.size) $("#share-mine-list .empty-hint")?.remove();
-    if (theirs.length) $("#share-incoming-list .empty-hint")?.remove();
-  }
-
   function renderShareGrants() {
     renderShareIncoming();
     renderShareMine();
-    renderShareSyncs();
   }
 
   function renderShareEntries() {
@@ -3081,13 +3048,15 @@
       : [];
     state.shareChosen = new Set(state.selectedGroup ? groupMembers
       : state.selectedPeer ? [state.selectedPeer] : []);
-    setCheckbox("share-editable", false);
-    setInputValue("share-folder", state.settings.shared_folder || "");
+    setInputValue("share-folder", "");  // (you pick what to share each time)
     setInputValue("share-label", "");
     setInputValue("share-password", "");
     const files = $("#share-files");
     if (files) files.value = "";
-    await Promise.all([loadShareGrants(), loadShareSyncs()]);
+    updateShareFilesHint();
+    const opts = $("#share-readonly-options");
+    if (opts) opts.open = false;
+    await loadShareGrants();
     renderShareForm();
     renderShareGrants();
     renderShareEntries();
@@ -3101,16 +3070,19 @@
 
   async function submitShare() {
     const btn = $("#share-submit");
-    const recipients = [...document.querySelectorAll("#share-recipients input:checked")].map((i) => i.value);
+    const recipients = chosenChips($("#share-recipients"));
+    const kind = shareKind();
+    if (kind === "folder" && !($("#share-folder")?.value || "").trim()) {
+      toast("Choose a folder to share", "error");
+      return;
+    }
     if (!recipients.length) {
       toast("Choose who to share with", "error");
       return;
     }
-    if (shareEditable()) {
-      await shareFolderForEditing(recipients);
-      return;
+    for (const hash of recipients) {
+      if (!(await readyToSend(hash))) return;
     }
-    const kind = shareKind();
     let path = "";
     if (kind === "files") {
       const picked = [...($("#share-files")?.files || [])];
@@ -3319,7 +3291,6 @@
     setInputValue("set-discovery-port", String(settings.discovery_port || 7826));
     setSelectValue("set-retention", settings.message_retention_preset || "1m");
     setInputValue("set-incoming", settings.incoming_files_dir || "");
-    setInputValue("set-shared", settings.shared_folder || "");
     setCheckbox("set-direct-internet", settings.direct_internet !== false);
     setInputValue("set-stun-servers", settings.stun_servers || "");
     setCheckbox("set-tor-enabled", settings.tor_enabled !== false);
@@ -3613,6 +3584,18 @@
 
     const verEl = $("#stat-version");
     if (data.version && verEl) verEl.textContent = `v${data.version}`;
+    // Installed an update while this kept running (in the tray): the old
+    // version still runs until a restart, so say so.
+    const newer = data.installed_version && data.version && data.installed_version !== data.version
+      ? data.installed_version : "";
+    const bar = $("#update-bar");
+    if (bar) {
+      bar.classList.toggle("hidden", !newer);
+      const text = $("#update-bar-text");
+      if (text && newer) {
+        text.textContent = `Airgap ${newer} is installed, but ${data.version} is still running. Restart to use it.`;
+      }
+    }
 
     if (state.settings && Object.keys(state.settings).length) {
       if (!$("#settings-window")?.classList.contains("hidden") || state.settingsFormDirty) {
@@ -3877,8 +3860,13 @@
     const cancelBtn = tid && ACTIVE_TRANSFER_STATES.has(stateLabel)
       ? `<button type="button" class="file-cancel" data-cancel-transfer="${escapeHtml(tid)}" title="Cancel transfer" aria-label="Cancel transfer">✕</button>`
       : "";
-    const showDownload = stateLabel === "complete" && downloadUrl;
-    const downloadLabel = meta.is_folder_zip ? "Download folder ZIP" : "Download file";
+    const verifyPeer = failed && live.reason === "not_verified" && out ? m.recipient_hash : "";
+    const verifyBtn = verifyPeer
+      ? `<button type="button" class="file-tap-download" data-verify-peer="${escapeHtml(verifyPeer)}">Verify now</button>`
+      : "";
+    const unpackedTo = live.unpacked_to || meta.unpacked_to || "";
+    const showDownload = stateLabel === "complete" && downloadUrl && !unpackedTo;
+    const downloadLabel = folderDownloadLabel({ ...meta, ...live });
     const downloadLink = showDownload
       ? `<a class="file-download" href="${downloadUrl}" download="${escapeHtml(filename)}" data-save-transfer="${escapeHtml(tid)}">${downloadLabel}</a>`
       : "";
@@ -3911,19 +3899,19 @@
       <div class="file-icon">${cancelled ? "✕" : failed ? "!" : "📎"}</div>
       <div class="file-info">
         <div class="file-name">${escapeHtml(filename)}</div>
-        <div class="file-progress-meta">${
-          cancelled
-            ? "Transfer cancelled"
-            : failed
-              ? "Transfer failed"
-              : progressLine
-        }</div>
+        <div class="file-progress-meta">${cancelled ? "Transfer cancelled" : progressLine}</div>
         ${progressBar}
         ${tapDownload}
+        ${verifyBtn}
         ${downloadLink}
       </div>
       ${cancelBtn}
     </div>`;
+  }
+
+  function folderDownloadLabel(meta) {
+    if (meta.is_folder_lode) return "Download folder (.lode)";
+    return meta.is_folder_zip ? "Download folder ZIP" : "Download file";
   }
 
   function tapDownloadButton(tid) {
@@ -4009,7 +3997,8 @@
     link.setAttribute("download", filename || "file");
     link.dataset.saveTransfer = transferId;
     const msg = messageForTransfer(transferId);
-    link.textContent = msg?.metadata?.is_folder_zip ? "Download folder ZIP" : "Download file";
+    if (msg?.metadata?.unpacked_to) return;  // (unpacked into a folder: no file to download)
+    link.textContent = folderDownloadLabel(msg?.metadata || {});
     const info = bubble.querySelector(".file-info");
     const imageBubble = bubble.classList.contains("image-bubble") || bubble.classList.contains("video-bubble");
     if (info) {
@@ -4394,6 +4383,8 @@
       filename: data.filename ?? meta.filename,
       is_folder_zip: data.metadata?.is_folder_zip ?? meta.is_folder_zip,
       folder_name: data.metadata?.folder_name ?? meta.folder_name,
+      is_folder_lode: data.metadata?.is_folder_lode ?? meta.is_folder_lode,
+      unpacked_to: data.metadata?.unpacked_to ?? meta.unpacked_to,
       ask: data.metadata ? !!data.metadata.ask : meta.ask,
       waiting: data.metadata ? !!data.metadata.waiting : meta.waiting,
       reason: data.metadata?.reason ?? meta.reason,
@@ -5002,159 +4993,366 @@
     a.remove();
   }
 
-  // ── Folder sync (two-way, with one contact) ──
+  // ── Synced folders (two-way: everyone in it can change it) ──
+  // One window for all of them. On the owner's device a folder synced with
+  // several people is one card (one sync per person underneath, see sync.py).
 
-  function syncStatus(s) {
-    const who = escapeHtml(s.peer_name || "your contact");
-    switch (s.state) {
-      case "offered": return `${who} wants to sync this folder with you`;
-      case "invited": return `Waiting for ${who} to accept`;
-      case "paused": return `Paused · ${s.files} files`;
-      case "stopped": return `${who} stopped syncing. Your files stay where they are`;
-      default: {
-        const busy = s.pending ? `${s.pending} to download` : "up to date";
-        const conflicts = s.conflicts ? ` · ${s.conflicts} conflict copies kept` : "";
-        return `${s.files} files · ${busy}${conflicts}`;
-      }
-    }
+  const SYNC_VERBS = { added: "added", changed: "changed", deleted: "deleted" };
+  const SYNC_SHOW = 8;  // changes shown before "Show all"
+
+  function syncWhen(at) {
+    return `${formatDate(at)} ${formatTime(at)}`;
   }
 
-  const SYNC_VERBS = { added: "added", changed: "updated", deleted: "deleted" };
+  function syncAgo(at) {
+    const s = Math.max(0, Math.round(Date.now() / 1000 - at));
+    if (s < 60) return "just now";
+    if (s < 3600) return `${Math.round(s / 60)} min ago`;
+    if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+    return syncWhen(at);
+  }
 
-  /* Who changed what in a synced folder, newest first. The owner's own changes
-   * aren't listed: only the people it's shared with get a timestamp. */
-  function syncActivity(s) {
-    const items = Array.isArray(s.activity) ? s.activity : [];
-    if (!items.length || s.state === "offered") return "";
+  function peerName(hash, fallback = "") {
+    return peerByHash(hash)?.name || fallback || String(hash || "").slice(0, 8);
+  }
+
+  /** Every change to the folder, by everyone, newest first, with its time. */
+  function syncTimeline(activity, key) {
+    const items = Array.isArray(activity) ? activity : [];
+    if (!items.length) {
+      return '<p class="sync-empty-log">No changes yet. Anything anyone adds, changes or deletes shows up here.</p>';
+    }
+    const all = state.syncShowAll?.has(key);
+    const shown = all ? items : items.slice(0, SYNC_SHOW);
     const row = (a) => {
       const at = Number(a.at) || 0;
-      const what = a.dir ? `${a.action === "deleted" ? "deleted" : "added"} folder` : (SYNC_VERBS[a.action] || "changed");
-      return `<li><span class="sync-activity-who${a.you ? " you" : ""}">${escapeHtml(a.name || "")}</span>
-        ${what}
-        <span class="sync-activity-path">${escapeHtml(a.path || "")}${a.dir ? "/" : ""}</span>
-        <time datetime="${new Date(at * 1000).toISOString()}">${escapeHtml(`${formatDate(at)} ${formatTime(at)}`)}</time></li>`;
+      const verb = a.dir ? `${a.action === "deleted" ? "deleted" : "added"} folder` : (SYNC_VERBS[a.action] || "changed");
+      return `<li class="sync-change ${escapeHtml(a.action || "")}">
+          <span class="sync-change-dot" aria-hidden="true"></span>
+          <div class="sync-change-body">
+            <div><span class="sync-change-who${a.you ? " you" : ""}">${escapeHtml(a.name || "")}</span>
+              ${verb} <span class="sync-change-path">${escapeHtml(a.path || "")}${a.dir ? "/" : ""}</span></div>
+            <time datetime="${new Date(at * 1000).toISOString()}" title="${escapeHtml(syncWhen(at))}">${escapeHtml(syncWhen(at))}</time>
+          </div>
+        </li>`;
     };
-    return `<details class="sync-activity" open>
-        <summary>Recent changes</summary>
-        <ul>${items.map(row).join("")}</ul>
-      </details>`;
+    const more = items.length > SYNC_SHOW
+      ? `<button type="button" class="link-btn" data-sync-more="${escapeHtml(key)}">${all ? "Show fewer" : `Show all ${items.length}`}</button>`
+      : "";
+    return `<ol class="sync-timeline">${shown.map(row).join("")}</ol>${more}`;
+  }
+
+  /** One person's line on a folder card (the owner sees everyone). */
+  function syncPersonChip(s, { owner }) {
+    const name = escapeHtml(s.peer_name || peerName(s.peer));
+    let note = "";
+    let cls = "";
+    if (s.state === "invited") { note = "invited, hasn't accepted yet"; cls = "wait"; }
+    else if (s.state === "paused") { note = "paused"; cls = "wait"; }
+    else if (s.state === "stopped") {
+      note = s.reason === "not_verified" ? "hasn't verified you yet" : "left";
+      cls = "off";
+    } else if (s.pending) { note = `${s.pending} to download`; cls = "busy"; }
+    else if (isPeerLinked(s.peer)) { note = "connected"; cls = "ok"; }
+    else { note = "offline: catches up when back"; cls = "away"; }
+    const id = escapeHtml(s.id);
+    const extra = [];
+    if (owner && s.state === "stopped") {
+      if (s.reason === "not_verified") {
+        extra.push(`<button type="button" class="link-btn" data-verify-peer="${escapeHtml(s.peer)}">Verify</button>`);
+      }
+      extra.push(`<button type="button" class="link-btn" data-sync-reinvite="${id}">Invite again</button>`);
+    }
+    if (owner) {
+      extra.push(`<button type="button" class="chip-x" data-sync-remove="${id}" title="Stop syncing with ${name}" aria-label="Stop syncing with ${name}">×</button>`);
+    }
+    return `<li class="sync-person ${cls}"><span class="sync-person-dot" aria-hidden="true"></span>
+        <span class="sync-person-name">${name}</span><span class="sync-person-note">${escapeHtml(note)}</span>${extra.join("")}</li>`;
+  }
+
+  function syncGroupStatus(group) {
+    const live = group.filter((s) => s.state !== "stopped");
+    if (!live.length) return ["Stopped", "off"];
+    if (live.every((s) => s.state === "paused")) return ["Paused", "wait"];
+    const pending = live.reduce((n, s) => n + (s.pending || 0), 0);
+    if (pending) return [`Syncing · ${pending} file${pending === 1 ? "" : "s"}`, "busy"];
+    if (live.every((s) => s.state === "invited")) return ["Waiting for them to accept", "wait"];
+    return ["Up to date", "ok"];
+  }
+
+  function renderSyncCard(group) {
+    const first = group[0];
+    const owner = !!first.owner_is_me;
+    const key = first.root || first.id;
+    const [label, cls] = syncGroupStatus(group);
+    const live = group.filter((s) => s.state !== "stopped");
+    const paused = live.length && live.every((s) => s.state === "paused");
+    const files = Math.max(...group.map((s) => s.files || 0));
+    const lastAt = Math.max(0, ...group.flatMap((s) => (s.activity || []).map((a) => Number(a.at) || 0)));
+    const activity = owner
+      ? [...new Map(group.flatMap((s) => s.activity || []).map((a) => [`${a.path}|${a.by}|${a.at}|${a.action}`, a])).values()]
+        .sort((a, b) => b.at - a.at)
+      : first.activity || [];
+    const conflicts = group.reduce((n, s) => n + (s.conflicts || 0), 0);
+    const ids = escapeHtml(group.map((s) => s.id).join(","));
+    const people = owner
+      ? group.map((s) => syncPersonChip(s, { owner: true })).join("")
+      : `<li class="sync-person owner"><span class="sync-person-dot" aria-hidden="true"></span>
+          <span class="sync-person-name">${escapeHtml(first.peer_name || peerName(first.peer))}</span>
+          <span class="sync-person-note">shared it with you${isPeerLinked(first.peer) ? " · connected" : " · offline"}</span></li>`;
+    const addOpen = state.syncAddOpen === key;
+    const inIt = new Set(group.filter((s) => s.state !== "stopped").map((s) => s.peer));
+    const addable = (state.trusted || []).filter((p) => !p.blocked && !inIt.has(p.hash_id));
+    const addRow = owner && addOpen
+      ? `<div class="sync-add">
+          <div class="chip-picker" data-sync-add-people>${addable.length ? addable.map((p) => contactChip(p, false)).join("")
+            : '<span class="step-hint">Everyone in your contacts is in this folder already.</span>'}</div>
+          <div class="sync-new-actions">
+            <button type="button" class="action-btn small secondary" data-sync-add-cancel>Cancel</button>
+            ${addable.length ? `<button type="button" class="action-btn small primary-action" data-sync-add-go="${escapeHtml(key)}" data-sync-add-name="${escapeHtml(first.name)}">Invite</button>` : ""}
+          </div>
+        </div>`
+      : "";
+    const actions = [];
+    if (live.length) {
+      actions.push(`<button type="button" class="action-btn small" data-sync-now="${ids}">Sync now</button>`);
+      if (owner) actions.push(`<button type="button" class="action-btn small secondary" data-sync-add="${escapeHtml(key)}">Add people</button>`);
+      actions.push(paused
+        ? `<button type="button" class="action-btn small secondary" data-sync-resume="${ids}">Resume</button>`
+        : `<button type="button" class="action-btn small secondary" data-sync-pause="${ids}">Pause</button>`);
+    }
+    actions.push(`<button type="button" class="action-btn small danger-btn" data-sync-stop="${ids}">${live.length ? (owner ? "Stop syncing" : "Leave") : "Remove"}</button>`);
+    const meta = [`${files} file${files === 1 ? "" : "s"}`];
+    if (lastAt) meta.push(`last change ${syncAgo(lastAt)}`);
+    if (conflicts) meta.push(`${conflicts} conflict cop${conflicts === 1 ? "y" : "ies"} kept`);
+    return `<article class="sync-folder">
+        <header class="sync-folder-head">
+          <span class="sync-folder-icon" aria-hidden="true">${FOLDER_ICON}</span>
+          <div class="sync-folder-title">
+            <div class="sync-folder-name">${escapeHtml(first.name)}</div>
+            <div class="sync-folder-path" title="${escapeHtml(first.root || "")}">${escapeHtml(first.root || "")}</div>
+          </div>
+          <span class="sync-pill ${cls}">${escapeHtml(label)}</span>
+        </header>
+        <div class="sync-folder-meta">${escapeHtml(meta.join(" · "))}</div>
+        <ul class="sync-people">${people}</ul>
+        ${addRow}
+        <div class="sync-folder-actions">${actions.join("")}</div>
+        <section class="sync-changes">
+          <h4>Changes</h4>
+          ${syncTimeline(activity, key)}
+        </section>
+      </article>`;
+  }
+
+  function renderSyncInvite(s) {
+    const id = escapeHtml(s.id);
+    const who = escapeHtml(s.peer_name || peerName(s.peer));
+    return `<article class="sync-invite">
+        <div class="sync-invite-text"><strong>${who}</strong> wants to sync the folder <strong>“${escapeHtml(s.name)}”</strong> with you.
+          <small>Everyone in it can add, change and delete files.</small></div>
+        <label class="step-title" for="sync-accept-${id}">Put your copy in</label>
+        <div class="field-row">
+          <input type="text" id="sync-accept-${id}" value="${escapeHtml(s.suggested_root || "")}" readonly />
+          <button type="button" class="action-btn small secondary" data-browse="sync-accept-${id}">Choose…</button>
+        </div>
+        <div class="sync-new-actions">
+          <button type="button" class="action-btn small secondary" data-sync-decline="${id}">Decline</button>
+          <button type="button" class="action-btn small primary-action" data-sync-accept="${id}">Accept</button>
+        </div>
+      </article>`;
   }
 
   function renderSyncs(list) {
+    state.syncList = list;
+    const invites = list.filter((s) => s.state === "offered");
+    const inv = $("#sync-invites");
+    if (inv) inv.innerHTML = invites.map(renderSyncInvite).join("");
+    const groups = new Map();
+    for (const s of list) {
+      if (s.state === "offered") continue;
+      if (s.state === "stopped" && !s.owner_is_me && !s.root) continue;
+      const key = s.owner_is_me ? `own:${s.root || s.id}` : `in:${s.id}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(s);
+    }
     const box = $("#sync-list");
     if (!box) return;
-    if (!list.length) {
-      box.innerHTML = '<div class="empty-hint">No synced folders with this contact yet.</div>';
-      return;
-    }
-    box.innerHTML = list.map((s) => {
-      const id = escapeHtml(s.id);
-      let actions = "";
-      let extra = "";
-      if (s.state === "offered") {
-        extra = `<div class="folder-row">
-            <input type="text" id="sync-accept-${id}" value="${escapeHtml(s.suggested_root || "")}" readonly />
-            <button type="button" class="action-btn small" data-browse="sync-accept-${id}">Browse</button>
-          </div>`;
-        actions = `<button type="button" class="action-btn small" data-sync-accept="${id}">Accept</button>
-          <button type="button" class="action-btn small secondary" data-sync-decline="${id}">Decline</button>`;
-      } else if (s.state === "active") {
-        actions = `<button type="button" class="action-btn small" data-sync-now="${id}">Sync now</button>
-          <button type="button" class="action-btn small secondary" data-sync-pause="${id}">Pause</button>
-          <button type="button" class="action-btn small danger" data-sync-stop="${id}">Stop</button>`;
-      } else if (s.state === "paused") {
-        actions = `<button type="button" class="action-btn small" data-sync-resume="${id}">Resume</button>
-          <button type="button" class="action-btn small danger" data-sync-stop="${id}">Stop</button>`;
-      } else {
-        actions = `<button type="button" class="action-btn small danger" data-sync-stop="${id}">Remove</button>`;
-      }
-      return `<div class="sync-item">
-          <div class="sync-item-head"><span class="sync-item-name">${escapeHtml(s.name)}</span>
-            <span class="sync-item-path">${escapeHtml(s.root || "")}</span></div>
-          <div class="sync-item-status${s.state === "active" && !s.pending ? " ok" : ""}">${syncStatus(s)}</div>
-          ${syncActivity(s)}
-          ${extra}
-          <div class="modal-actions sync-actions">${actions}</div>
-        </div>`;
-    }).join("");
+    box.innerHTML = groups.size
+      ? [...groups.values()].map(renderSyncCard).join("")
+      : (invites.length ? "" : `<div class="sync-empty">
+          <span class="sync-folder-icon big" aria-hidden="true">${FOLDER_ICON}</span>
+          <p>No synced folders yet.</p>
+          <small>Start one with <strong>New synced folder</strong>: pick a folder and the people to keep it in sync with.</small>
+        </div>`);
   }
 
   async function loadSyncs() {
-    if (!state.syncPeer) return;
-    const { ok, data } = await apiGet(
-      `/api/sync?peer=${encodeURIComponent(state.syncPeer)}`, { fallback: [] }
-    );
+    const { ok, data } = await apiGet("/api/sync", { fallback: [] });
     if (ok) renderSyncs(Array.isArray(data) ? data : []);
   }
 
-  function openSyncModal(hashId, name) {
-    state.syncPeer = hashId;
-    const nameEl = $("#sync-peer-name");
-    if (nameEl) nameEl.textContent = name || hashId.slice(0, 8);
+  /** A contact as a toggle chip (for picking people). */
+  function contactChip(p, on) {
+    const online = isPeerLinked(p.hash_id);
+    return `<label class="contact-chip${on ? " on" : ""}">
+        <input type="checkbox" value="${escapeHtml(p.hash_id)}" ${on ? "checked" : ""} />
+        <span class="contact-chip-dot${online ? " online" : ""}" aria-hidden="true"></span>
+        <span>${escapeHtml(p.name || p.hash_id.slice(0, 8))}</span>
+      </label>`;
+  }
+
+  function renderContactChips(box, chosen) {
+    if (!box) return;
+    const contacts = (state.trusted || []).filter((p) => !p.blocked);
+    box.innerHTML = contacts.length
+      ? contacts.map((p) => contactChip(p, chosen.has(p.hash_id))).join("")
+      : '<span class="step-hint">No contacts yet: pair with someone first.</span>';
+  }
+
+  function chosenChips(box) {
+    return [...(box?.querySelectorAll("input:checked") || [])].map((i) => i.value);
+  }
+
+  document.addEventListener("change", (e) => {
+    const input = e.target.closest(".contact-chip input");
+    if (input) input.closest(".contact-chip").classList.toggle("on", input.checked);
+  });
+
+  function showSyncNewForm(show, people = []) {
+    $("#sync-new-form")?.classList.toggle("hidden", !show);
+    $("#sync-new-toggle")?.classList.toggle("hidden", show);
+    if (!show) return;
     setInputValue("sync-new-path", "");
     setInputValue("sync-new-name", "");
-    renderSyncs([]);
+    renderContactChips($("#sync-new-people"), new Set(people));
+  }
+
+  /** The Synced folders window; from a chat or a contact, ready to start one with them. */
+  function openSyncModal(hashId = null) {
+    state.syncAddOpen = null;
+    showSyncNewForm(!!hashId, hashId ? [hashId] : []);
+    renderSyncs(state.syncList || []);
     openModal($("#sync-modal"));
     loadSyncs();
   }
 
   function closeSyncModal() {
-    state.syncPeer = null;
     closeModal($("#sync-modal"));
+  }
+
+  function syncModalOpen() {
+    return !!$("#sync-modal")?.classList.contains("open");
   }
 
   function onSyncInvite(sync) {
     if (!sync?.peer) return;
     const who = sync.peer_name || "A contact";
-    toast(`${who} wants to sync the folder “${sync.name}” with you`);
-    if (!state.syncPeer) openSyncModal(sync.peer, who);
-    else if (state.syncPeer === sync.peer) loadSyncs();
+    notifyUser("Synced folder", `${who} wants to sync the folder “${sync.name}” with you`, { tag: `sync-${sync.id}` });
+    if (!syncModalOpen()) openSyncModal();
+    else loadSyncs();
   }
 
-  async function syncAction(url, body = {}, method = "POST") {
-    const { ok, data } = method === "DELETE"
-      ? await apiDelete(url)
-      : await apiPost(url, body, { silent: true });
-    if (!ok) toast(data?.error || "That didn't work", "error");
+  async function syncEach(ids, url, body = {}, method = "POST") {
+    let ok = true;
+    for (const id of ids) {
+      const base = `/api/sync/${encodeURIComponent(id)}`;
+      const res = method === "DELETE"
+        ? await apiDelete(base)
+        : await apiPost(`${base}${url}`, body, { silent: true });
+      if (!res.ok) {
+        ok = false;
+        toast(res.data?.error || "That didn't work", "error");
+      }
+    }
     await loadSyncs();
     return ok;
   }
 
-  $("#sync-list")?.addEventListener("click", async (e) => {
+  async function startSync(path, name, people) {
+    let done = 0;
+    for (const hash of people) {
+      if (!(await readyToSend(hash))) continue;
+      const { ok, data } = await apiPost("/api/sync", { recipient_hash: hash, path, name }, { silent: true });
+      if (ok) done += 1;
+      else toast(`${peerName(hash)}: ${data?.error || "couldn't invite"}`, "error");
+    }
+    await loadSyncs();
+    return done;
+  }
+
+  $("#sync-modal")?.addEventListener("click", async (e) => {
     const btn = e.target.closest("button");
     if (!btn) return;
     const d = btn.dataset;
-    const base = (id) => `/api/sync/${encodeURIComponent(id)}`;
+    const ids = (v) => String(v || "").split(",").filter(Boolean);
     if (d.syncAccept) {
       const path = $(`#sync-accept-${CSS.escape(d.syncAccept)}`)?.value || "";
-      if (await syncAction(`${base(d.syncAccept)}/accept`, { path })) toast("Syncing started");
+      if (await syncEach([d.syncAccept], "/accept", { path })) toast("Syncing started");
     } else if (d.syncDecline) {
-      await syncAction(`${base(d.syncDecline)}/decline`);
+      await syncEach([d.syncDecline], "/decline");
     } else if (d.syncNow) {
-      await syncAction(`${base(d.syncNow)}/now`);
+      btn.disabled = true;
+      await syncEach(ids(d.syncNow), "/now");
+      btn.disabled = false;
     } else if (d.syncPause) {
-      await syncAction(`${base(d.syncPause)}/pause`, { paused: true });
+      await syncEach(ids(d.syncPause), "/pause", { paused: true });
     } else if (d.syncResume) {
-      await syncAction(`${base(d.syncResume)}/pause`, { paused: false });
+      await syncEach(ids(d.syncResume), "/pause", { paused: false });
+    } else if (d.syncReinvite) {
+      if (await syncEach([d.syncReinvite], "/reinvite")) toast("Invitation sent again");
+    } else if (d.syncRemove) {
+      if (!(await ask("Stop syncing this folder with them?\n\nThe files stay on both devices.", { ok: "Stop", danger: true }))) return;
+      await syncEach([d.syncRemove], "", {}, "DELETE");
     } else if (d.syncStop) {
-      if (!(await ask("Stop syncing this folder? The files stay on both devices.", { ok: "Stop syncing", danger: true }))) return;
-      await syncAction(base(d.syncStop), {}, "DELETE");
+      if (!(await ask("Stop syncing this folder?\n\nThe files stay where they are, on every device.", { ok: "Stop syncing", danger: true }))) return;
+      await syncEach(ids(d.syncStop), "", {}, "DELETE");
+    } else if (d.syncMore) {
+      state.syncShowAll ||= new Set();
+      if (state.syncShowAll.has(d.syncMore)) state.syncShowAll.delete(d.syncMore);
+      else state.syncShowAll.add(d.syncMore);
+      renderSyncs(state.syncList || []);
+    } else if (d.syncAdd) {
+      state.syncAddOpen = state.syncAddOpen === d.syncAdd ? null : d.syncAdd;
+      renderSyncs(state.syncList || []);
+    } else if ("syncAddCancel" in d) {
+      state.syncAddOpen = null;
+      renderSyncs(state.syncList || []);
+    } else if (d.syncAddGo) {
+      const people = chosenChips(btn.closest(".sync-add")?.querySelector("[data-sync-add-people]"));
+      if (!people.length) {
+        toast("Pick who to add", "error");
+        return;
+      }
+      state.syncAddOpen = null;
+      const done = await startSync(d.syncAddGo, d.syncAddName || "", people);
+      if (done) toast(`Invited ${done}: they accept it on their device`);
+    } else if (d.verifyPeer) {
+      openVerify(d.verifyPeer);
     }
   });
 
-  $("#sync-new-start")?.addEventListener("click", async () => {
+  $("#sync-new-toggle")?.addEventListener("click", () => showSyncNewForm(true));
+  $("#sync-new-cancel")?.addEventListener("click", () => showSyncNewForm(false));
+  $("#sync-new-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
     const path = $("#sync-new-path")?.value || "";
+    const people = chosenChips($("#sync-new-people"));
     if (!path) {
       toast("Choose a folder first", "error");
       return;
     }
-    const ok = await syncAction("/api/sync", {
-      recipient_hash: state.syncPeer, path, name: ($("#sync-new-name")?.value || "").trim(),
-    });
-    if (ok) {
-      setInputValue("sync-new-path", "");
-      setInputValue("sync-new-name", "");
-      toast("Invitation sent: syncing starts once they accept");
+    if (!people.length) {
+      toast("Pick at least one person", "error");
+      return;
+    }
+    const btn = $("#sync-new-start");
+    if (btn) btn.disabled = true;
+    const done = await startSync(path, ($("#sync-new-name")?.value || "").trim(), people);
+    if (btn) btn.disabled = false;
+    if (done) {
+      showSyncNewForm(false);
+      toast(`Invitation sent to ${done}: syncing starts as soon as they accept`);
     }
   });
   $("#sync-close")?.addEventListener("click", closeSyncModal);
@@ -5998,7 +6196,6 @@
       discovery_port: parseInt($("#set-discovery-port")?.value || "7826", 10),
       message_retention_preset: $(`#${prefix}-retention`)?.value || "1m",
       incoming_files_dir: $(`#${prefix}-incoming`)?.value.trim() || "",
-      shared_folder: $(`#${prefix}-shared`)?.value.trim() || "",
       lan_ip: $(`#${prefix}-lan-ip`)?.value || "",
       direct_internet: $("#set-direct-internet")?.checked ?? true,
       stun_servers: ($("#set-stun-servers")?.value || "").trim(),
@@ -6018,35 +6215,146 @@
     };
   }
 
+  // ── Folder picker (our own: works the same on a PC and a phone) ──
+
+  const FOLDER_ICON = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>';
+  const FILE_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>';
+
+  /** What the picker is for: its title and its button. */
+  function folderPickerLabels(target) {
+    if (target === "folder-send") {
+      const who = state.folderSendTarget?.peerName || "your contact";
+      return [`Send a folder to ${who}`, "Send this folder"];
+    }
+    if (target === "sync-new-path") return ["Choose the folder to sync", "Use this folder"];
+    if (String(target || "").startsWith("sync-accept-")) {
+      return ["Where should the synced folder go?", "Put it here"];
+    }
+    if (target === "share-folder") return ["Choose the folder to share", "Use this folder"];
+    return ["Choose a folder", "Use this folder"];
+  }
+
+  function openFolderPicker(target, start = null) {
+    state.folderTarget = target;
+    const [title, button] = folderPickerLabels(target);
+    $("#folder-title").textContent = title;
+    $("#folder-select").textContent = button;
+    hideNewFolderRow();
+    const current = target && !String(target).startsWith("folder-") ? $(`#${target}`)?.value : "";
+    browseFolder(start || current || null);
+    openModal($("#folder-modal"));
+  }
+
+  /** Breadcrumbs from the picker's top folder (Home) down to ``path``. */
+  function folderCrumbs(path, home) {
+    const sep = path.includes("\\") && !path.includes("/") ? "\\" : "/";
+    const trim = (p) => p.replace(/[\\/]+$/, "");
+    const base = home && (trim(path) === trim(home) || path.startsWith(trim(home) + sep)) ? trim(home) : "";
+    const crumbs = [];
+    if (base) crumbs.push({ name: isAndroidApp() ? (base.split(/[\\/]/).pop() || "Storage") : "Home", path: base });
+    const rest = (base ? path.slice(base.length) : path).split(/[\\/]+/).filter(Boolean);
+    let acc = base || (path.startsWith("/") ? "" : "");
+    for (const part of rest) {
+      acc = acc ? `${acc}${sep}${part}` : (path.startsWith("/") ? `/${part}` : part);
+      crumbs.push({ name: part, path: acc });
+    }
+    return crumbs;
+  }
+
   async function browseFolder(path) {
     const params = new URLSearchParams();
     if (path) params.set("path", path);
-    if (state.folderTarget === "folder-send") params.set("dirs_only", "1");
     const qs = params.toString();
     const url = qs ? `/api/browse?${qs}` : "/api/browse";
     const { ok, data } = await apiGet(url, { fallback: {} });
     if (!ok || !data?.path) {
-      toast("Could not browse folder", "error");
+      toast("Could not open that folder", "error");
       return;
     }
-    const crumb = $("#folder-crumb");
+    state.folderPath = data.path;
+    state.folderHome = data.home || "";
     const list = $("#folder-list");
-    if (!crumb || !list) return;
-    crumb.textContent = data.path;
-    let html = "";
-    if (data.parent && data.parent !== data.path) {
-      html += `<button type="button" class="folder-entry" data-path="${escapeHtml(data.parent)}">..</button>`;
+    const chosen = $("#folder-crumb");
+    const crumbsEl = $("#folder-crumbs");
+    if (!list) return;
+    if (chosen) chosen.textContent = data.path;
+    const atTop = !data.parent || data.parent === data.path
+      || (data.home && data.path.replace(/[\\/]+$/, "") === data.home.replace(/[\\/]+$/, ""));
+    const up = $("#folder-up");
+    if (up) {
+      up.disabled = !!atTop;
+      up.dataset.path = atTop ? "" : data.parent;
     }
-    html += (data.entries || []).filter((e) => e.type === "dir").map((e) =>
-      `<button type="button" class="folder-entry" data-path="${escapeHtml(e.path)}">${escapeHtml(e.name)}</button>`
-    ).join("");
-    list.innerHTML = html || '<div class="empty-hint">No folders</div>';
-    list.querySelectorAll(".folder-entry").forEach((btn) => {
-      btn.addEventListener("click", () => browseFolder(btn.dataset.path));
-    });
+    if (crumbsEl) {
+      const crumbs = folderCrumbs(data.path, data.home);
+      crumbsEl.innerHTML = crumbs.map((c, i) => (i === crumbs.length - 1
+        ? `<span class="picker-crumb current">${escapeHtml(c.name)}</span>`
+        : `<button type="button" class="picker-crumb" data-path="${escapeHtml(c.path)}">${escapeHtml(c.name)}</button><span class="picker-crumb-sep" aria-hidden="true">›</span>`
+      )).join("");
+      crumbsEl.scrollLeft = crumbsEl.scrollWidth;
+    }
+    const entries = data.entries || [];
+    const dirs = entries.filter((e) => e.type === "dir");
+    const files = entries.filter((e) => e.type !== "dir");
+    let html = dirs.map((e) => `<button type="button" class="picker-row dir" role="listitem" data-path="${escapeHtml(e.path)}">
+        <span class="picker-icon">${FOLDER_ICON}</span><span class="picker-name">${escapeHtml(e.name)}</span>
+        <span class="picker-chevron" aria-hidden="true">›</span></button>`).join("");
+    html += files.slice(0, 50).map((e) => `<div class="picker-row file" role="listitem">
+        <span class="picker-icon">${FILE_ICON}</span><span class="picker-name">${escapeHtml(e.name)}</span></div>`).join("");
+    if (!entries.length) html = '<div class="picker-empty">This folder is empty</div>';
+    else if (!dirs.length) html = '<div class="picker-empty small">No folders here</div>' + html;
+    list.innerHTML = html;
+    list.scrollTop = 0;
   }
 
+  function hideNewFolderRow() {
+    $("#folder-new-row")?.classList.add("hidden");
+    $("#folder-new")?.classList.remove("hidden");
+  }
+
+  $("#folder-list")?.addEventListener("click", (e) => {
+    const row = e.target.closest(".picker-row.dir");
+    if (row) browseFolder(row.dataset.path);
+  });
+  $("#folder-crumbs")?.addEventListener("click", (e) => {
+    const crumb = e.target.closest("button.picker-crumb");
+    if (crumb) browseFolder(crumb.dataset.path);
+  });
+  $("#folder-up")?.addEventListener("click", () => {
+    const up = $("#folder-up").dataset.path;
+    if (up) browseFolder(up);
+  });
+  $("#folder-new")?.addEventListener("click", () => {
+    $("#folder-new")?.classList.add("hidden");
+    $("#folder-new-row")?.classList.remove("hidden");
+    const input = $("#folder-new-name");
+    if (input) {
+      input.value = "";
+      input.focus();
+    }
+  });
+  $("#folder-new-cancel")?.addEventListener("click", hideNewFolderRow);
+  $("#folder-new-row")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = ($("#folder-new-name")?.value || "").trim();
+    if (!name || !state.folderPath) return;
+    const { ok, data } = await apiPost("/api/browse/mkdir", { parent: state.folderPath, name }, { silent: true });
+    if (!ok) {
+      toast(data?.error || "Couldn't make the folder", "error");
+      return;
+    }
+    hideNewFolderRow();
+    await browseFolder(data.path);  // (into the new folder: ready to pick)
+  });
+  $("#folder-close")?.addEventListener("click", () => closeModal($("#folder-modal")));
+
   $("#messages")?.addEventListener("click", async (e) => {
+    const verifyBtn = e.target.closest("[data-verify-peer]");
+    if (verifyBtn) {
+      e.stopPropagation();
+      openVerify(verifyBtn.dataset.verifyPeer);
+      return;
+    }
     const dl = e.target.closest("[data-download-transfer]");
     if (dl && !dl.disabled) {
       e.stopPropagation();
@@ -6111,6 +6419,13 @@
     $("#release-modal").classList.add("open");
   });
 
+  $("#btn-update-restart")?.addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    await apiPost("/api/relaunch", {}, { silent: true });
+    toast("Restarting into the new version…");
+    setTimeout(() => location.reload(), 6000);
+  });
+
   $("#btn-restart")?.addEventListener("click", async () => {
     if (!(await ask("Restart Airgap?", { ok: "Restart" }))) return;
     await apiPost("/api/restart", {}, { silent: true });
@@ -6128,9 +6443,7 @@
     const browseBtn = e.target.closest("[data-browse]");
     if (browseBtn) {
       e.preventDefault();
-      state.folderTarget = browseBtn.dataset.browse;
-      browseFolder(null);
-      $("#folder-modal").classList.add("open");
+      openFolderPicker(browseBtn.dataset.browse);
       return;
     }
     if (!e.target.closest("#contact-menu")) closeContactMenu();
@@ -6183,7 +6496,7 @@
         break;
       case "sync":
         closeContactMenu();
-        openSyncModal(hashId, name);
+        openSyncModal(hashId);
         break;
       default:
         break;
@@ -6191,7 +6504,7 @@
   });
 
   $("#folder-select")?.addEventListener("click", async () => {
-    const path = $("#folder-crumb")?.textContent || "";
+    const path = state.folderPath || "";
     if (state.folderTarget === "folder-send" && state.folderSendTarget) {
       const { hashId, peerName } = state.folderSendTarget;
       state.folderSendTarget = null;
@@ -6200,13 +6513,22 @@
       await sendFolderToPeer(path, hashId, peerName);
       return;
     }
-    if (state.folderTarget) $(`#${state.folderTarget}`).value = path;
+    const field = state.folderTarget ? $(`#${CSS.escape(state.folderTarget)}`) : null;
+    if (field) {
+      field.value = path;
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+    }
     closeModal($("#folder-modal"));
   });
 
   $("#folder-cancel")?.addEventListener("click", () => closeModal($("#folder-modal")));
   $("#release-close")?.addEventListener("click", () => closeModal($("#release-modal")));
   $("#btn-share-folder")?.addEventListener("click", () => openShareModal("offer"));
+  $("#btn-sync-folder")?.addEventListener("click", () => {
+    const peer = state.selectedPeer && !groupById(state.selectedPeer) ? state.selectedPeer : null;
+    const hasOne = (state.syncList || []).some((x) => x.peer === peer && x.state !== "stopped");
+    openSyncModal(hasOne ? null : peer);
+  });
   $("#share-close")?.addEventListener("click", closeShareModal);
   $("#share-submit")?.addEventListener("click", submitShare);
   $("#edit-contact-check")?.addEventListener("click", async () => {
@@ -6264,23 +6586,15 @@
   document.querySelectorAll('input[name="share-kind"]').forEach((r) => {
     r.addEventListener("change", renderShareForm);
   });
-  $("#share-editable")?.addEventListener("change", renderShareForm);
-  for (const id of ["#share-mine-editable", "#share-incoming-editable"]) {
-    $(id)?.addEventListener("click", async (e) => {
-      const btn = e.target.closest("button");
-      if (!btn) return;
-      if (btn.dataset.syncStop) {
-        if (!(await ask("Stop sharing this folder with them? Both copies stay where they are.", { ok: "Stop" }))) return;
-        const { ok, data } = await apiDelete(`/api/sync/${encodeURIComponent(btn.dataset.syncStop)}`);
-        if (!ok) toast(data?.error || "That didn't work", "error");
-        await loadShareSyncs();
-        renderShareGrants();
-      } else if (btn.dataset.syncOpen) {
-        closeShareModal();
-        openSyncModal(btn.dataset.syncOpen, btn.dataset.syncName || "");
-      }
-    });
+  for (const id of ["#share-ttl", "#share-download-limit", "#share-password"]) {
+    $(id)?.addEventListener("input", shareOptionsSummary);
+    $(id)?.addEventListener("change", shareOptionsSummary);
   }
+  $("#share-to-sync")?.addEventListener("click", () => {
+    const chosen = chosenChips($("#share-recipients"));
+    closeShareModal();
+    openSyncModal(chosen[0] || state.selectedPeer || null);
+  });
   $("#share-recipients")?.addEventListener("change", (e) => {
     const box = e.target.closest('input[type="checkbox"]');
     if (!box) return;
@@ -6288,11 +6602,17 @@
     if (box.checked) state.shareChosen.add(box.value);
     else state.shareChosen.delete(box.value);
   });
-  $("#share-files")?.addEventListener("change", () => {
-    const n = $("#share-files")?.files?.length || 0;
+  function updateShareFilesHint() {
+    const files = [...($("#share-files")?.files || [])];
     const hint = $("#share-files-hint");
-    if (hint) hint.textContent = n ? `${n} file${n === 1 ? "" : "s"} selected.` : "Pick one or more files. A private copy is shared, so you can move or edit the originals.";
-  });
+    if (!hint) return;
+    hint.textContent = !files.length
+      ? "A private copy is shared, so you can move or edit the originals."
+      : files.length <= 3
+        ? files.map((f) => f.name).join(", ")
+        : `${files.length} files: ${files.slice(0, 2).map((f) => f.name).join(", ")} and ${files.length - 2} more`;
+  }
+  $("#share-files")?.addEventListener("change", updateShareFilesHint);
   const openSharePw = () => {
     const { ownerHash, grantId } = state.shareListing;
     if (ownerHash && grantId) requestShareListing(ownerHash, grantId, $("#share-open-password")?.value || "");

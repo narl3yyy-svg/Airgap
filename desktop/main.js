@@ -21,6 +21,7 @@ const START_TIMEOUT_MS = 90_000; // (first start: keys, certificate, Tor)
 const STOP_TIMEOUT_MS = 12_000;
 const LOG_KEEP = 400; // lines kept for the "couldn't start" dialog
 const RESTART_CODE = 75; // (airgap/routes/api.py: DESKTOP_RESTART_CODE)
+const RELAUNCH_CODE = 76; // (DESKTOP_RELAUNCH_CODE: an update was installed, start the new app)
 
 const STARTING_PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>Airgap</title>
 <style>html,body{height:100%;margin:0;background:#06080C;color:#9fb3c8;font:15px system-ui,sans-serif}
@@ -44,10 +45,25 @@ const startHidden = process.argv.includes("--hidden");
 app.setPath("userData", path.join(app.getPath("appData"), "Airgap Desktop"));
 app.setAppLogsPath(path.join(app.getPath("userData"), "logs"));
 
-if (!app.requestSingleInstanceLock()) {
+// The second copy tells the running one its version: after an update was
+// installed (while the old one kept running in the tray), opening Airgap
+// restarts it as the new version instead of showing the old window.
+if (!app.requestSingleInstanceLock({ version: app.getVersion() })) {
   app.quit();
 } else {
-  app.on("second-instance", () => showWindow());
+  app.on("second-instance", (_event, _argv, _cwd, data) => {
+    const theirs = data && typeof data.version === "string" ? data.version : "";
+    if (theirs && theirs !== app.getVersion()) {
+      log(`Airgap ${theirs} was opened while ${app.getVersion()} runs: restarting into it`);
+      quitting = true;
+      stopBackend().then(() => {
+        app.relaunch();
+        app.exit(0);
+      });
+      return;
+    }
+    showWindow();
+  });
 }
 if (process.platform === "win32") app.setAppUserModelId(APP_ID);
 
@@ -152,6 +168,15 @@ function startBackend() {
     if (quitting) return;
     const wasReady = !!info;
     info = null;
+    if (code === RELAUNCH_CODE) {
+      // A newer Airgap was installed while this one ran (it stays in the
+      // tray): start the new app, main process included.
+      log("Restarting into the installed update");
+      quitting = true;
+      app.relaunch();
+      app.exit(0);
+      return;
+    }
     if (code === RESTART_CODE) {
       // It asked to be started again (a restored backup, a setting that needs it).
       setTimeout(startBackend, 300);

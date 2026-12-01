@@ -10,6 +10,7 @@
 </head>
 <body>
 <div class="app" id="app">
+<div class="wifi-signin update-bar hidden" id="update-bar" role="status"><span id="update-bar-text">A newer Airgap was installed.</span> <button type="button" id="btn-update-restart">Restart now</button></div>
 <div class="wifi-signin hidden" id="wifi-signin" role="status">This Wi-Fi needs you to sign in before anything reaches the internet. <button type="button" id="btn-wifi-signin">Sign in</button></div>
 <!-- Sidebar -->
 <aside class="sidebar" id="sidebar">
@@ -134,7 +135,10 @@
 <div class="composer-inner">
 <textarea id="msg-input" rows="1" placeholder="Message…" enterkeyhint="enter" disabled></textarea>
 <div class="composer-tools">
-<button class="icon-btn" id="btn-share-folder" type="button" title="Share folder (E2EE)" aria-label="Share folder">
+<button class="icon-btn" id="btn-sync-folder" type="button" title="Synced folders: edit a folder together" aria-label="Synced folders">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/></svg>
+</button>
+<button class="icon-btn" id="btn-share-folder" type="button" title="Share files or a folder (view only)" aria-label="Share files or a folder">
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
 </button>
 <button class="icon-btn" id="btn-send-folder-peer" type="button" title="Send folder" aria-label="Send folder">
@@ -331,14 +335,6 @@
 <button type="button" class="action-btn small danger" data-folder-delete="set-incoming" title="Delete folder on device">Delete</button>
 </div>
 </label>
-<label class="field">
-<span>Default shared folder</span>
-<div class="folder-row">
-<input type="text" id="set-shared" placeholder="Downloads/Airgap/Shared (Android) or ~/.airgap/shared" readonly />
-<button type="button" class="action-btn small" data-browse="set-shared">Browse</button>
-<button type="button" class="action-btn small danger" data-folder-delete="set-shared" title="Delete folder on device">Delete</button>
-</div>
-</label>
 </div>
 <div class="settings-panel" data-panel="clock">
 <label class="field checkbox-field">
@@ -417,13 +413,6 @@
 </div>
 </label>
 <label class="field">
-<span>Default shared folder</span>
-<div class="folder-row">
-<input type="text" id="setup-shared" placeholder="Default: ~/.airgap/shared" readonly />
-<button type="button" class="action-btn small" data-browse="setup-shared">Browse</button>
-</div>
-</label>
-<label class="field">
 <span>Network interface / IP</span>
 <select id="setup-lan-ip"></select>
 </label>
@@ -446,13 +435,28 @@
 <div class="stat-item stat-version clickable" id="stat-version" title="Release notes">v—</div>
 </footer>
 <div class="modal-overlay" id="folder-modal">
-<div class="modal-card">
-<h3>Choose folder</h3>
-<div class="folder-crumb" id="folder-crumb"></div>
-<div id="folder-list"></div>
-<div class="modal-actions">
-<button type="button" class="action-btn" id="folder-select">Select</button>
+<div class="modal-card picker-card" role="dialog" aria-labelledby="folder-title">
+<div class="picker-head">
+<h3 id="folder-title">Choose a folder</h3>
+<button type="button" class="icon-btn small" id="folder-close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+</div>
+<div class="picker-bar">
+<button type="button" class="icon-btn small" id="folder-up" title="Up one folder" aria-label="Up one folder"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+<nav class="picker-crumbs" id="folder-crumbs" aria-label="Current folder"></nav>
+<button type="button" class="action-btn small secondary picker-new-btn" id="folder-new"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7l-2-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2z"/><path d="M12 10v6M9 13h6"/></svg>New folder</button>
+</div>
+<form class="picker-new hidden" id="folder-new-row">
+<input type="text" id="folder-new-name" maxlength="128" placeholder="Folder name" autocomplete="off" aria-label="New folder name" />
+<button type="submit" class="action-btn small primary-action">Create</button>
+<button type="button" class="action-btn small secondary" id="folder-new-cancel">Cancel</button>
+</form>
+<div class="picker-list" id="folder-list" role="list"></div>
+<div class="picker-foot">
+<div class="picker-chosen"><span class="picker-chosen-label">Selected</span><span id="folder-crumb" class="picker-chosen-path"></span></div>
+<div class="picker-foot-actions">
 <button type="button" class="action-btn secondary" id="folder-cancel">Cancel</button>
+<button type="button" class="action-btn primary-action" id="folder-select">Use this folder</button>
+</div>
 </div>
 </div>
 </div>
@@ -487,54 +491,57 @@
 </div>
 </div>
 <div class="modal-overlay" id="share-modal">
-<div class="modal-card wide">
-<h3>Share files (end-to-end encrypted)</h3>
+<div class="modal-card wide share-window" role="dialog" aria-labelledby="share-title">
+<div class="picker-head">
+<h3 id="share-title">Share files</h3>
+<button type="button" class="icon-btn small" id="share-close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+</div>
 <div class="share-tabs" role="tablist">
-<button type="button" class="share-tab active" data-share-tab="new" role="tab">Share</button>
+<button type="button" class="share-tab active" data-share-tab="new" role="tab">New share</button>
 <button type="button" class="share-tab" data-share-tab="incoming" role="tab">Shared with me <span id="share-incoming-count" class="share-count hidden"></span></button>
 <button type="button" class="share-tab" data-share-tab="mine" role="tab">My shares <span id="share-mine-count" class="share-count hidden"></span></button>
 </div>
 <div class="share-panel" data-share-panel="new">
-<div class="field">
-<span class="field-label">What to share</span>
-<div class="share-kind">
-<label><input type="radio" name="share-kind" value="folder" checked /> A folder</label>
-<label><input type="radio" name="share-kind" value="files" /> Files</label>
+<p class="share-readonly-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg><span>View and download only: the people you share with can't add, change or delete anything. To work on a folder together, use a <button type="button" class="link-btn" id="share-to-sync">synced folder</button>.</span></p>
+<div class="step"><span class="step-num">1</span><div class="step-body">
+<span class="step-title">What to share</span>
+<div class="segmented" role="radiogroup" aria-label="What to share">
+<label><input type="radio" name="share-kind" value="folder" checked /><span>A folder</span></label>
+<label><input type="radio" name="share-kind" value="files" /><span>Files</span></label>
 </div>
-</div>
-<div class="field" id="share-folder-field">
+<div id="share-folder-field">
 <div class="field-row">
-<input type="text" id="share-folder" placeholder="Your default shared folder" readonly />
-<button type="button" class="action-btn small" data-browse="share-folder">Choose folder</button>
+<input type="text" id="share-folder" placeholder="Choose a folder" readonly />
+<button type="button" class="action-btn small secondary" data-browse="share-folder">Choose…</button>
 </div>
-<small id="share-folder-hint">Recipients can browse this folder and download from it; nothing else on your device.</small>
-<label class="field checkbox-field share-editable">
-<input type="checkbox" id="share-editable" />
-<span>They can add, change and delete files</span>
-</label>
-<small class="field-hint hidden" id="share-editable-hint">Everyone keeps the same copy of the folder. Each change shows who made it and when, for everyone it's shared with; your own changes carry no timestamp. They choose where their copy goes when they accept.</small>
 </div>
-<div class="field hidden" id="share-files-field">
+<div class="hidden" id="share-files-field">
+<label class="file-drop" for="share-files">
 <input type="file" id="share-files" multiple />
-<small id="share-files-hint">Pick one or more files. A private copy is shared, so you can move or edit the originals.</small>
-</div>
-<div class="field">
-<span class="field-label">Share with</span>
-<div id="share-recipients" class="share-recipients"></div>
-<small>Contacts who aren't connected now get it automatically the next time they are.</small>
-</div>
-<label class="field"><span>Name (optional)</span>
-<input type="text" id="share-label" maxlength="128" placeholder="e.g. Holiday photos" autocomplete="off" />
+<span class="file-drop-btn">Pick files…</span>
+<span class="file-drop-text" id="share-files-hint">A private copy is shared, so you can move or edit the originals.</span>
 </label>
-<div id="share-readonly-options">
+</div>
+</div></div>
+<div class="step"><span class="step-num">2</span><div class="step-body">
+<span class="step-title">Share with</span>
+<div id="share-recipients" class="chip-picker"></div>
+<small class="step-hint">Someone who isn't connected right now gets it the next time they are.</small>
+</div></div>
+<div class="step"><span class="step-num">3</span><div class="step-body">
+<details class="share-options" id="share-readonly-options">
+<summary><span class="step-title">Options</span> <span class="share-options-sum" id="share-options-sum"></span></summary>
+<label class="field"><span>Name they see</span>
+<input type="text" id="share-label" maxlength="128" placeholder="e.g. Holiday photos (optional)" autocomplete="off" />
+</label>
 <div class="field-row">
 <label class="field grow"><span>Available for</span>
 <select id="share-ttl">
+<option value="5m">5 minutes</option>
 <option value="1h">1 hour</option>
 <option value="1d" selected>1 day</option>
 <option value="1w">1 week</option>
-<option value="5m">5 minutes</option>
-<option value="forever">Until I remove it</option>
+<option value="forever">Until I stop it</option>
 </select>
 </label>
 <label class="field grow"><span>Downloads per person</span>
@@ -548,15 +555,17 @@
 </select>
 </label>
 </div>
-<label class="field"><span>Password (optional)</span>
-<input type="password" id="share-password" maxlength="256" autocomplete="new-password" placeholder="Leave empty for none" />
-<small>Recipients must type it to open the share. Tell them another way (in person, a call). It only travels inside the encrypted connection; 5 wrong tries lock the share for 10 minutes.</small>
+<label class="field"><span>Password</span>
+<input type="password" id="share-password" maxlength="256" autocomplete="new-password" placeholder="None" />
+<small>They must type it to open the share; tell them another way. 5 wrong tries lock it for 10 minutes.</small>
 </label>
+</details>
+</div></div>
+<div class="share-submit-row">
+<button type="button" class="action-btn primary-action" id="share-submit">Share</button>
 </div>
-<button type="button" class="action-btn" id="share-submit">Share</button>
 </div>
 <div class="share-panel hidden" data-share-panel="incoming">
-<div id="share-incoming-editable" class="share-editable-list"></div>
 <div id="share-incoming-list" class="share-grants-list"></div>
 <div id="share-password-row" class="field-row hidden">
 <input type="password" id="share-open-password" placeholder="Password for this share" autocomplete="off" />
@@ -565,11 +574,7 @@
 <div id="share-entries" class="share-entries"></div>
 </div>
 <div class="share-panel hidden" data-share-panel="mine">
-<div id="share-mine-editable" class="share-editable-list"></div>
 <div id="share-mine-list" class="share-grants-list"></div>
-</div>
-<div class="modal-actions">
-<button type="button" class="action-btn secondary" id="share-close">Close</button>
 </div>
 </div>
 </div>
@@ -741,24 +746,35 @@
 </div>
 </div>
 <div class="modal-overlay" id="sync-modal" aria-hidden="true">
-<div class="modal-card wide">
-<h3>Synced folders with <span id="sync-peer-name">contact</span></h3>
-<p class="hint">You both keep the same copy of a folder: changes on either side are copied to the other whenever you're connected, end-to-end encrypted. If you both change a file before it syncs, both versions are kept. Deleted files go to the other side's hidden <code>.airgap-sync/trash</code> folder for 30 days.</p>
+<div class="modal-card wide sync-window" role="dialog" aria-labelledby="sync-title">
+<div class="picker-head">
+<h3 id="sync-title">Synced folders</h3>
+<button type="button" class="icon-btn small" id="sync-close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+</div>
+<p class="sync-intro">One folder, the same on everyone's device. Everyone in it can add, change and delete files; a change reaches the others within seconds and shows who made it and when. End-to-end encrypted.</p>
+<div class="sync-scroll">
+<div id="sync-invites" class="sync-invites" aria-live="polite"></div>
+<button type="button" class="action-btn sync-new-toggle" id="sync-new-toggle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>New synced folder</button>
+<form class="sync-new hidden" id="sync-new-form" autocomplete="off">
+<div class="step"><span class="step-num">1</span><div class="step-body">
+<span class="step-title">Folder</span>
+<div class="field-row">
+<input type="text" id="sync-new-path" placeholder="Choose a folder on this device" readonly />
+<button type="button" class="action-btn small secondary" data-browse="sync-new-path">Choose…</button>
+</div>
+<input type="text" id="sync-new-name" maxlength="64" placeholder="Name they see (optional: the folder's name)" />
+</div></div>
+<div class="step"><span class="step-num">2</span><div class="step-body">
+<span class="step-title">People</span>
+<div class="chip-picker" id="sync-new-people"></div>
+<small class="step-hint">Each person accepts on their device and picks where their copy goes.</small>
+</div></div>
+<div class="sync-new-actions">
+<button type="button" class="action-btn secondary" id="sync-new-cancel">Cancel</button>
+<button type="submit" class="action-btn primary-action" id="sync-new-start">Start syncing</button>
+</div>
+</form>
 <div class="sync-list" id="sync-list" aria-live="polite"></div>
-<fieldset class="settings-group">
-<legend>Sync a new folder</legend>
-<div class="folder-row">
-<input type="text" id="sync-new-path" placeholder="Choose a folder" readonly />
-<button type="button" class="action-btn small" data-browse="sync-new-path">Browse</button>
-</div>
-<label class="field"><span>Name they see (optional)</span><input type="text" id="sync-new-name" maxlength="64" autocomplete="off" /></label>
-<div class="modal-actions sync-actions">
-<button type="button" class="action-btn" id="sync-new-start">Start syncing</button>
-</div>
-</fieldset>
-<div class="modal-actions">
-<span class="spacer"></span>
-<button type="button" class="action-btn secondary" id="sync-close">Close</button>
 </div>
 </div>
 </div>

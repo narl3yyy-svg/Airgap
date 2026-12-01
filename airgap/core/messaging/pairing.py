@@ -22,6 +22,7 @@ screen, as long as the link was never shared (copied or sent).
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import hashlib
@@ -179,6 +180,7 @@ class PairingMixin:
         # Tokens whose link was copied or shared: redeeming them doesn't prove
         # the contact was in front of us, so it doesn't verify them.
         self._pairing_shared: set[str] = set()
+        self._verify_tasks: set[asyncio.Task[bool]] = set()
         self._load_pairing_tokens()
 
     def _pairing_tokens_path(self: MessagingBackend) -> Path:
@@ -347,6 +349,9 @@ class PairingMixin:
 
     async def _handle_pair(self: MessagingBackend, link: PeerLink, body: bytes) -> None:
         data = decode_payload(body)
+        if data.get("op") == "verified":
+            await self._handle_verify_status(link.hash_id, data)
+            return
         token = str(data.get("token", ""))
         expiry = self._pairing_tokens.get(self._token_key(token)) if token else None
         if not token or expiry is None or expiry < time.time():
@@ -425,6 +430,7 @@ class PairingMixin:
         if digest is not None and self._safety_digest(hash_id) == digest:
             self.trusted.update(hash_id, verified=digest.hex())
             log.info("Verified %s (paired in person)", hash_id[:8])
+            self._tell_verify_status(hash_id)
 
     def contact_verified(self: MessagingBackend, hash_id: str) -> bool:
         peer = self.trusted.get(hash_id)
@@ -481,8 +487,48 @@ class PairingMixin:
         elif not confirm:
             raise PairingError("scan their code or confirm the numbers match")
         self.trusted.update(hash_id, verified=digest.hex())
+        self._tell_verify_status(hash_id)
         return self.safety_info(hash_id)
 
     def unverify_contact(self: MessagingBackend, hash_id: str) -> dict[str, Any]:
         self.trusted.update(hash_id, verified="")
+        self._tell_verify_status(hash_id)
         return self.safety_info(hash_id)
+
+    # ── Telling each other who verified whom ──
+    # Files, calls, shares and syncs need the *receiver* to have verified the
+    # sender, so one side verifying isn't enough. Each side tells the other
+    # whether it has verified them: the other app can then ask its user to
+    # check the numbers too (one tap), and a sender knows before sending that
+    # the file would be refused. Only a hint: it never marks anyone verified.
+
+    def _tell_verify_status(self: MessagingBackend, hash_id: str) -> None:
+        with contextlib.suppress(RuntimeError):  # (no event loop: sent at the next link-up)
+            task = asyncio.get_running_loop().create_task(self.send_verify_status(hash_id))
+            self._verify_tasks.add(task)
+            task.add_done_callback(self._verify_tasks.discard)
+
+    async def send_verify_status(self: MessagingBackend, hash_id: str) -> bool:
+        if not self.is_trusted(hash_id):
+            return False
+        return await self._send_control(
+            hash_id, MessageType.PAIR,
+            {"op": "verified", "verified": self.contact_verified(hash_id)},
+        )
+
+    async def _handle_verify_status(
+        self: MessagingBackend, hash_id: str, data: dict[str, Any]
+    ) -> None:
+        peer = self.trusted.get(hash_id)
+        if not peer:
+            return
+        theirs = data.get("verified") is True
+        if peer.verified_me == theirs:
+            return
+        self.trusted.update(hash_id, verified_me=theirs)
+        log.info("%s %s us", hash_id[:8], "verified" if theirs else "un-verified")
+        if self._on_event:
+            await self._on_event({
+                "kind": "verify_status", "hash_id": hash_id, "name": peer.name,
+                "verified_me": theirs, "verified": self.contact_verified(hash_id),
+            })

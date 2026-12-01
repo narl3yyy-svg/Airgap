@@ -33,15 +33,25 @@ def test_zip_path_to_temp_directory(tmp_path: Path) -> None:
         zip_path.unlink(missing_ok=True)
 
 
-def test_zip_path_to_temp_rejects_huge_folder(
+def test_zip_needs_room_on_the_disk_not_a_size_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import shutil as _shutil
+    import zipfile as _zipfile
+
     folder = tmp_path / "big"
     folder.mkdir()
     (folder / "a.txt").write_text("x")
-    monkeypatch.setattr("airgap.utils.files.MAX_FOLDER_ZIP_BYTES", 0)
-    with pytest.raises(FolderZipError, match="too large"):
-        zip_path_to_temp(folder)
+    monkeypatch.setattr("airgap.utils.files.MAX_FOLDER_ZIP_BYTES", 0)  # ("big": still zips)
+    out = zip_path_to_temp(folder, temp_dir=tmp_path / "t")
+    assert _zipfile.ZipFile(out).namelist() == ["big/a.txt"]
+    out.unlink()
+    usage = _shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(
+        "airgap.utils.files.shutil.disk_usage", lambda _p: usage._replace(free=10)
+    )
+    with pytest.raises(FolderZipError, match="free space"):
+        zip_path_to_temp(folder, temp_dir=tmp_path / "t")
 
 
 def test_list_transfers_active_only(backend: MessagingBackend) -> None:

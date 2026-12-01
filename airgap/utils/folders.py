@@ -91,6 +91,26 @@ def list_directory(path: str | None = None, *, dirs_only: bool = False) -> dict[
     }
 
 
+def make_directory(parent: str, name: str) -> Path:
+    """Make a new folder ``name`` inside ``parent`` (the folder picker's New
+    folder). Raises ValueError for a bad name or a place outside the picker's
+    roots, FileExistsError if it's already there."""
+    clean = str(name or "").strip()
+    if (
+        not clean or clean in (".", "..") or clean.startswith(".") or len(clean) > 128
+        or any(c in clean for c in '/\\:*?"<>|') or any(ord(c) < 32 for c in clean)
+    ):
+        raise ValueError("Use a folder name without / \\ : * ? \" < > | (not starting with a dot)")
+    base = validate_folder(parent)
+    if base is None:
+        raise ValueError("That place can't be used")
+    target = base / clean
+    if not _is_under_roots(target):
+        raise ValueError("That place can't be used")
+    target.mkdir()
+    return target
+
+
 def validate_folder(path: str) -> Path | None:
     p = Path(path).expanduser()
     try:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import secrets
 import time
 import uuid
@@ -15,6 +16,7 @@ from airgap.core.settings import AppSettings
 from airgap.core.trusted import TrustedPeer
 from airgap.utils.files import walk_directory
 from airgap.utils.logging import get_logger
+from airgap.utils.update_check import installed_version
 
 log = get_logger(__name__)
 
@@ -169,6 +171,8 @@ class AirgapNode:
         self.config.incoming_dir = incoming
         if hasattr(self.backend, "_transfer_dir"):
             self.backend._transfer_dir = Path(incoming)
+            with contextlib.suppress(OSError):
+                Path(incoming).mkdir(parents=True, exist_ok=True)
         for identity in self.backend.identities.values():
             if identity.name != settings.display_name:
                 identity.name = settings.display_name
@@ -250,6 +254,7 @@ class AirgapNode:
             "settings": self.settings.to_dict(),
             "web_port": self.settings.web_port,
             "version": __version__,
+            "installed_version": installed_version(),  # (newer on disk: restart to use it)
             "auto_announce": False,
             "transports": self.backend.get_transport_status(),
         }

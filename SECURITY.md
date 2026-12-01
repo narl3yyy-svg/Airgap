@@ -94,6 +94,7 @@ Each contact has a **safety number**: 60 digits computed from both phones' ident
 - **Automatic when you pair in person.** A pairing QR code (or NFC card) carries a fingerprint of both keys. The phone that scans it marks the contact verified, and the first session must then present exactly that post-quantum key or it is refused. The phone that *showed* the code marks the scanner verified too, because only someone who saw its screen (or touched it, for NFC) had the one-time secret; if you pressed *Copy link* or *Share…* for that code, it doesn't, since the link could have gone anywhere.
 - **Otherwise:** tap the shield next to the contact's name. Scan the code on their phone (they open *Verify* in their chat with you), or compare the numbers in person or on a call and tap *The numbers match*. A code meant for another contact, or one that doesn't match, is refused with a warning.
 - A verification stays valid only while both sides' keys stay the same. Keys can't change silently: a different post-quantum key from a known contact is refused outright.
+- **Telling each other.** Inside the encrypted session each phone tells the contact whether it has verified them (and again when that changes). This is only a hint for the app: it never marks anyone verified. The other phone uses it to ask its user to compare the numbers too, and to warn before sending a file that would be refused. A contact who lies about it gains nothing: the receiving phone still checks its own verification.
 
 ### Threat assumptions
 

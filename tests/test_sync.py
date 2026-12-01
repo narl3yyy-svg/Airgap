@@ -183,7 +183,7 @@ async def test_an_invite_cant_take_over_another_contacts_folder(tmp_path: Path) 
 
 async def test_who_changed_what_in_a_folder_shared_with_two_contacts(tmp_path: Path) -> None:
     """Bob shares "TEST" with Alice and John. John adds a photo: all three see
-    John's change with its time. Bob's own files carry no timestamp."""
+    John's change with its time, and Bob's own changes with theirs."""
     bob, alice, john = (make_node(tmp_path, n) for n in ("bob", "alice", "john"))
     for node in (bob, alice, john):
         await node.start()
@@ -210,8 +210,14 @@ async def test_who_changed_what_in_a_folder_shared_with_two_contacts(tmp_path: P
         def changes(node, sid):  # type: ignore[no-untyped-def]
             return next(s for s in node.list_syncs() if s["id"] == sid)["activity"]
 
-        # Bob's own file: nobody gets a timestamp for it.
-        assert changes(bob, sid_a) == changes(alice, sid_a) == changes(john, sid_j) == []
+        def listed(node, sid):  # type: ignore[no-untyped-def]
+            return [(c["path"], c["by"], c["action"], c["name"]) for c in changes(node, sid)]
+
+        # Bob's own file: everyone sees it with its time (Bob sees "You").
+        assert listed(bob, sid_a) == [("readme.txt", bh, "added", "You")]
+        for node, sid in ((alice, sid_a), (john, sid_j)):
+            assert listed(node, sid) == [("readme.txt", bh, "added", "bob")]
+            assert abs(changes(node, sid)[0]["at"] - time.time()) < 60
 
         # John adds a photo: it reaches Bob, then Alice (through Bob's device).
         (roots[john] / "photo.jpg").write_bytes(os.urandom(50_000))
@@ -221,12 +227,12 @@ async def test_who_changed_what_in_a_folder_shared_with_two_contacts(tmp_path: P
         assert await wait_for(lambda: (roots[alice] / "photo.jpg").exists(), timeout=20)
         for node, sid, name in ((bob, sid_a, "john"), (bob, sid_j, "john"),
                                 (alice, sid_a, "john"), (john, sid_j, "You")):
-            got = changes(node, sid)
+            got = [c for c in changes(node, sid) if c["path"] == "photo.jpg"]
             assert [(c["path"], c["by"], c["action"], c["name"]) for c in got] == [
                 ("photo.jpg", jh, "added", name)], (node.config.name, got)
             assert abs(got[0]["at"] - time.time()) < 60
 
-        # Bob adds a note and another photo: still only John's change is listed.
+        # Bob adds a note and another photo: listed for everyone too.
         (test / "note.txt").write_text("bob's note\n")
         (test / "bob.jpg").write_bytes(os.urandom(10_000))
         for sid in (sid_a, sid_j):
@@ -235,7 +241,8 @@ async def test_who_changed_what_in_a_folder_shared_with_two_contacts(tmp_path: P
             (r / "note.txt").exists() and (r / "bob.jpg").exists() for r in roots.values()),
             timeout=20)
         for node, sid in ((bob, sid_a), (alice, sid_a), (john, sid_j)):
-            assert [c["path"] for c in changes(node, sid)] == ["photo.jpg"]
+            assert {c["path"] for c in changes(node, sid)} == {
+                "readme.txt", "photo.jpg", "note.txt", "bob.jpg"}, node.config.name
     finally:
         for node in (bob, alice, john):
             await node.stop()

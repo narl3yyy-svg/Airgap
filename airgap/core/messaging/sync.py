@@ -25,11 +25,13 @@ verified by its hash), so sync works on every path chat works on.
   sync it with several contacts (one sync each); their device then passes
   each contact's changes on to the others. Every index entry says who made
   that version and when (``by``/``who``/``at``), and each device keeps a log
-  of the changes made by everyone but the owner: the people it's shared
-  with see each other's additions, edits and deletes with a timestamp; the
-  owner's own files carry none. A member can only report its own changes
-  (the owner's device overwrites ``by`` with the contact it came from); only
-  the owner's device passes on someone else's.
+  of every change, by everyone (the owner too), with its timestamp. A member
+  can only report its own changes (the owner's device overwrites ``by`` with
+  the contact it came from); only the owner's device passes on someone else's.
+- **Fast**: the folder is looked at every couple of seconds (only what
+  changed is hashed), and a change that arrives from one contact wakes the
+  sync with the others at once, so a file put in the folder reaches everyone
+  in seconds.
 
 Wire format: one session message type, ``SYNC``, with an ``op``:
 ``invite``/``accept``/``decline``/``stop`` (setting it up), ``index`` (a page
@@ -61,7 +63,9 @@ if TYPE_CHECKING:
 log = get_logger(__name__)
 
 META_DIR = ".airgap-sync"  # inside the synced folder: trash, partial downloads
-SCAN_EVERY = 20.0
+SCAN_EVERY = 2.0  # seconds between looks at the folder (more for big folders)
+SCAN_MAX_WAIT = 30.0
+SETTLE_NS = 1_500_000_000  # a file changed this recently may still be being written
 PAGE = 500  # index entries per message
 MAX_FILES = 50_000
 MAX_PATH = 1024
@@ -221,7 +225,8 @@ class SyncFolder:
     invite_unsent: bool = False
     last_sync: float = 0.0
     conflicts: int = 0
-    owner: str = ""  # who started it (their changes carry no timestamp); "" before 0.18
+    owner: str = ""  # who started it (it relays the others' changes); "" before 0.18
+    reason: str = ""  # why it stopped, if the contact said ("not_verified")
 
     def public(self, extra: dict[str, Any]) -> dict[str, Any]:
         return {**asdict(self), **extra}
@@ -241,6 +246,7 @@ class SyncMixin:
         self._sync_incoming: dict[tuple[str, str], dict[str, Any]] = {}
         self._sync_activity: dict[str, list[dict[str, Any]]] = {}  # newest last
         self._sync_task: asyncio.Task[None] | None = None
+        self._sync_kick = asyncio.Event()  # (set: look at the folders now)
         self._sync_lock = asyncio.Lock()
         raw = load_json(self._syncs_path, {})
         for item in raw.get("syncs", []) if isinstance(raw, dict) else []:
@@ -307,8 +313,8 @@ class SyncMixin:
         return out
 
     def _activity_view(self: MessagingBackend, sync: SyncFolder) -> list[dict[str, Any]]:
-        """Recent changes to this folder by people other than its owner, newest
-        first. On the owner's device: from every contact it's synced with."""
+        """Recent changes to this folder by everyone, newest first. On the
+        owner's device: from every contact it's synced with."""
         if not sync.root:
             return []
         root = Path(sync.root)
@@ -357,9 +363,9 @@ class SyncMixin:
     def _note_change(
         self: MessagingBackend, sync: SyncFolder, rel: str, entry: dict[str, Any], action: str
     ) -> None:
-        """Log a change unless the folder's owner made it (or nobody knows who)."""
+        """Log a change, with who made it and when (unless nobody knows who)."""
         by = entry.get("by")
-        if not by or by == sync.owner:
+        if not by:
             return
         log_ = self._sync_activity.setdefault(sync.id, [])
         item = {"path": rel, "by": by, "who": entry.get("who", ""),
@@ -424,6 +430,18 @@ class SyncMixin:
         self._ensure_sync_loop()
         return self._sync_view(sid) or {}
 
+    async def reinvite_sync(self: MessagingBackend, sid: str) -> dict[str, Any]:
+        """Ask the contact again (after they declined, or refused it because
+        they hadn't verified us yet)."""
+        sync = self._syncs.get(sid)
+        if not sync or sync.owner != self._me() or sync.state != "stopped" or not sync.root:
+            raise ValueError("only a folder you shared that was stopped can be offered again")
+        sync.state, sync.reason, sync.invite_unsent = "invited", "", True
+        self._save_syncs()
+        await self._send_invite(sync)
+        self._ensure_sync_loop()
+        return self._sync_view(sid) or {}
+
     async def decline_sync(self: MessagingBackend, sid: str) -> None:
         sync = self._syncs.pop(sid, None)
         if sync:
@@ -473,22 +491,34 @@ class SyncMixin:
                 await self._sync_task
             self._sync_task = None
 
+    def _wake_sync(self: MessagingBackend) -> None:
+        """Something changed in a synced folder: pass it on now, not at the next look."""
+        self._sync_kick.set()
+
     async def _sync_loop(self: MessagingBackend) -> None:
         while self._running:
+            started = time.monotonic()
             for sync in list(self._syncs.values()):
                 if sync.state == "active" or (sync.state == "invited" and sync.root):
                     try:
-                        await self._sync_round(sync)
+                        await self._sync_round(sync, settle=True)
                     except Exception as exc:  # noqa: BLE001 - one folder must not stop the rest
                         log.warning("Sync of %s failed: %s", sync.name, exc)
-            await asyncio.sleep(SCAN_EVERY)
+            # A big folder takes longer to look at: then look less often.
+            took = time.monotonic() - started
+            wait = min(SCAN_MAX_WAIT, max(SCAN_EVERY, took * 10))
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._sync_kick.wait(), timeout=wait)
+            self._sync_kick.clear()
 
     def _peer_ready(self: MessagingBackend, peer: str) -> bool:
         link = self.data_link(peer)
         return bool(link and link.handshake_complete)
 
-    async def _sync_round(self: MessagingBackend, sync: SyncFolder, *, full: bool = False) -> None:
-        await self._scan(sync)
+    async def _sync_round(
+        self: MessagingBackend, sync: SyncFolder, *, full: bool = False, settle: bool = False
+    ) -> None:
+        await self._scan(sync, settle=settle)
         if sync.state != "active" or not self._peer_ready(sync.peer):
             return
         await self._send_index(sync, full=full)
@@ -509,24 +539,26 @@ class SyncMixin:
 
     # ── Scanning our folder ──
 
-    async def _scan(self: MessagingBackend, sync: SyncFolder) -> None:
+    async def _scan(self: MessagingBackend, sync: SyncFolder, *, settle: bool = False) -> None:
+        """Look at our folder. ``settle``: leave files changed in the last
+        moment for the next look (they may still be being copied in)."""
         if not sync.root:
             return
         async with self._sync_lock:
-            changed = await asyncio.to_thread(self._scan_blocking, sync)
+            changed = await asyncio.to_thread(self._scan_blocking, sync, settle)
         if changed:
             self._save_index(sync.id)
             self._sync_dirty.setdefault(sync.id, set()).update(changed)
 
-    def _scan_blocking(self: MessagingBackend, sync: SyncFolder) -> set[str]:
+    def _scan_blocking(self: MessagingBackend, sync: SyncFolder, settle: bool = False) -> set[str]:
         """Worker thread: find added, changed and deleted files."""
         root = Path(sync.root)
         if not root.is_dir():
             return set()  # folder unplugged/removed: don't turn that into deletes
         index = self._index(sync.id)
         me = self._me()
-        mine = sync.owner == me
         changed: set[str] = set()
+        now_ns = time.time_ns()
         seen: set[str] = set()
         # Files on their way in (or renamed aside by a conflict) aren't deletes.
         receiving = set(self._sync_wanted.get(sync.id, {})) | set(
@@ -557,7 +589,7 @@ class SyncMixin:
                 index[rel] = new
                 # Logged only when it's found empty, i.e. someone made a
                 # folder; one that just holds new files shows through them.
-                if not mine and new["by"] == me and _is_empty_dir(full):
+                if new["by"] == me and _is_empty_dir(full):
                     self._note_change(sync, rel, new, "added")
                 changed.add(rel)
             for fname in filenames:
@@ -577,6 +609,8 @@ class SyncMixin:
                     continue
                 if rel in receiving and entry is None:
                     continue
+                if settle and 0 <= now_ns - st.st_mtime_ns < SETTLE_NS:
+                    continue  # still being written (copied in): the next look takes it
                 try:
                     sha = _sha256_file(full)
                 except OSError:
@@ -589,7 +623,7 @@ class SyncMixin:
                 new = {"sha": sha, "size": st.st_size, "mtime": st.st_mtime_ns,
                        "vv": vv, "del": False, **self._attribute(sync, rel, sha, False)}
                 index[rel] = new
-                if not mine and new["by"] == me:
+                if new["by"] == me:
                     self._note_change(sync, rel, new, "changed" if entry and not entry["del"]
                                       else "added")
                 changed.add(rel)
@@ -602,7 +636,7 @@ class SyncMixin:
                 if entry.get("dir"):
                     gone["dir"] = True
                 index[rel] = gone
-                if not mine and gone["by"] == me:
+                if gone["by"] == me:
                     self._note_change(sync, rel, gone, "deleted")
                 changed.add(rel)
         self._purge_trash(root)
@@ -671,6 +705,7 @@ class SyncMixin:
             await self._sync_round(sync, full=True)
         elif op in ("decline", "stop"):
             sync.state = "stopped"
+            sync.reason = "not_verified" if data.get("reason") == "not_verified" else ""
             self._save_syncs()
             await self._sync_event("sync_update", sid)
         elif op == "index" and sync.state == "active":
@@ -744,6 +779,7 @@ class SyncMixin:
             await asyncio.to_thread(self._move_to_trash, sync, rel)
         if changed:
             self._save_index(sync.id)
+            self._wake_sync()  # (the owner passes it on to the others at once)
 
     def _vouch(self: MessagingBackend, sync: SyncFolder, theirs: dict[str, Any]) -> None:
         """Who made this version, as far as we can vouch for it. Only the
@@ -897,6 +933,13 @@ class SyncMixin:
             sync.peer, path, filename=path.name, sync={"id": sync.id, "path": rel, "sha": sha}
         )
 
+    def sync_free_space_dir(self: MessagingBackend, meta: object) -> Path | None:
+        """The synced folder an incoming sync file goes to (for the free-space check)."""
+        if not isinstance(meta, dict):
+            return None
+        sync = self._syncs.get(str(meta.get("id", "")))
+        return Path(sync.root) if sync and sync.root else None
+
     def sync_offer_target(
         self: MessagingBackend, hash_id: str, meta: object, size: int
     ) -> Path | None:
@@ -942,6 +985,7 @@ class SyncMixin:
         async with self._sync_lock:
             placed = self._place_file(sync, rel, part, entry)
         if placed:
+            self._wake_sync()
             await self._request_files(sync)
             await self._sync_event("sync_update", sid)
 

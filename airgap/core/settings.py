@@ -234,10 +234,7 @@ class SettingsStore:
         self._ensure_dirs(settings)
 
     def _ensure_dirs(self, settings: AppSettings) -> None:
-        for path in (
-            settings.resolved_incoming_dir(),
-            settings.resolved_shared_folder(),
-        ):
+        for path in (settings.resolved_incoming_dir(),):
             try:
                 ensure_dir(path)
             except OSError:

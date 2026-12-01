@@ -36,10 +36,13 @@ on the device is encrypted too.
 </table>
 
 > [!NOTE]
-> **Version 0.18.2.** Shared folders now sync folders too, empty ones
-> included, and *My shares* has a **Manage** button. Also in 0.18: screen
-> sharing, files in group chats, and folders your contacts can edit, with
-> every change showing who made it and when. See the [release notes](airgap/RELEASE_NOTES.md).
+> **Version 0.18.3.** Files to a contact work again when only one of you had
+> verified the other: Airgap now asks the other side to verify back, and says
+> so in the chat. **Synced folders** have their own window and update everyone
+> within seconds, with every change (yours too) timestamped; **Share** is
+> view-only and simpler; the folder picker has **New folder**; screen sharing
+> no longer freezes and works in voice calls too. See the
+> [release notes](airgap/RELEASE_NOTES.md).
 
 ## Contents
 
@@ -56,11 +59,11 @@ Get the latest version from **[GitHub Releases](https://github.com/narl3yyy-svg/
 
 | Platform | Download | Requirements |
 |:--|:--|:--|
-| <img src="https://img.shields.io/badge/-Windows-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows" /> | `Airgap-0.18.2-windows-x64-setup.exe` | Windows 10/11, x64 |
-| <img src="https://img.shields.io/badge/-macOS-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" /> | `Airgap-0.18.2-macos-arm64.dmg` | macOS 12+, Apple silicon (M1 and newer) |
-| <img src="https://img.shields.io/badge/-Android-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" /> | `Airgap-0.18.2.apk` | Android 8+ |
-| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.2-linux-amd64.deb` | Ubuntu 22.04+ / Kubuntu / Debian 12+, x64 ([install](#desktop-app-linux-ubuntu--kubuntu--debian-x64)) |
-| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.2-source.zip` | Python 3.12+ ([from source](#installation)) |
+| <img src="https://img.shields.io/badge/-Windows-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows" /> | `Airgap-0.18.3-windows-x64-setup.exe` | Windows 10/11, x64 |
+| <img src="https://img.shields.io/badge/-macOS-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" /> | `Airgap-0.18.3-macos-arm64.dmg` | macOS 12+, Apple silicon (M1 and newer) |
+| <img src="https://img.shields.io/badge/-Android-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" /> | `Airgap-0.18.3.apk` | Android 8+ |
+| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.3-linux-amd64.deb` | Ubuntu 22.04+ / Kubuntu / Debian 12+, x64 ([install](#desktop-app-linux-ubuntu--kubuntu--debian-x64)) |
+| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.3-source.zip` | Python 3.12+ ([from source](#installation)) |
 
 Python and Tor are built into the Windows, macOS, Linux (.deb) and Android apps: nothing else to install.
 
@@ -285,7 +288,6 @@ On first launch, the web UI shows a setup wizard (or *Restore a backup* when mov
 | Web port | HTTPS port (default **9876**); restart to apply |
 | Keep messages | 1 day, 1 month (default), 1 year, forever, or until restart |
 | Incoming files folder | Where received files are saved |
-| Shared folder | Default folder for browse/share |
 | LAN IP | Pinned interface for discovery & announce |
 | Tor | *Find contacts on other networks (Tor)*, on by default: only to set up direct connections |
 | Direct internet connections | Phone-to-phone over UDP (IPv4 and IPv6), on by default |
@@ -480,7 +482,7 @@ adb logcat -c                               # clear old logs
 adb logcat -s Airgap:* python.stderr:*      # follow Airgap + Python output
 ```
 
-**On the phone:** tap **☰** for contacts, **⚙** for Settings (full-screen). Default folders: `Downloads/Airgap/Incoming` and `Downloads/Airgap/Shared` (grant storage access when prompted). TCP works over Wi‑Fi, mobile data and VPN; direct UDP/IPv6 (found via the built-in Tor) covers the rest; a USB serial radio (*Settings → Serial*) works with no network at all.
+**On the phone:** tap **☰** for contacts, **⚙** for Settings (full-screen). Received files go to `Downloads/Airgap/Incoming` (grant storage access when prompted). TCP works over Wi‑Fi, mobile data and VPN; direct UDP/IPv6 (found via the built-in Tor) covers the rest; a USB serial radio (*Settings → Serial*) works with no network at all.
 
 | Symptom | What to do |
 |---------|------------|
@@ -488,7 +490,6 @@ adb logcat -s Airgap:* python.stderr:*      # follow Airgap + Python output
 | Gradle / Java errors | Use JDK 17 or newer |
 | White screen | Wait ~30s for Python; check logcat |
 | File attach fails | Rebuild with v0.1.52+ (WebView file picker) |
-| Can't delete shared folder | Use **Delete** in Settings → Folders (v0.1.52+) |
 
 ---
 
@@ -551,7 +552,7 @@ Pairing is always two-way. With QR, link and NFC both phones add each other: the
 
 A pairing code is a signed contact card (hash ID, public keys, name, and every address the device has — VPN first). It works once and expires after 15 minutes.
 
-**Verified contacts.** The shield next to a contact's name shows whether you checked their keys: filled with a tick when verified. Pairing **in person** (QR scan or NFC tap) verifies both phones automatically. For a contact added another way, tap the shield: scan the code on their phone, or compare the 60-digit **safety number** in person or on a call and tap *The numbers match*. The number covers both identity keys, including the post-quantum one, and is the same on both phones. Details in [SECURITY.md](SECURITY.md#verified-contacts).
+**Verified contacts.** The shield next to a contact's name shows whether you checked their keys: filled with a tick when verified. Pairing **in person** (QR scan or NFC tap) verifies both phones automatically. For a contact added another way, tap the shield: scan the code on their phone, or compare the 60-digit **safety number** in person or on a call and tap *The numbers match*. **Both of you** verify: files, calls, shares and synced folders need the receiving side to have verified the sender. When you verify someone, their Airgap tells them and offers to verify you back in one tap; before you send a file to someone who hasn't verified you yet, Airgap says so and offers to compare numbers now, and a refused file shows why in the chat with a *Verify now* button. The number covers both identity keys, including the post-quantum one, and is the same on both phones. Details in [SECURITY.md](SECURITY.md#verified-contacts).
 
 ### Editing contacts
 
@@ -714,6 +715,8 @@ Files **wait like messages**: sending to a contact who isn't reachable right now
 
 **Preparing to send.** A file you pick in the page is first copied into Airgap (a browser doesn't let it read the original). For a big file on a slow computer that takes a while, so the chat shows it right away with *Preparing to send · 37 % · 1.6 of 4.4 GB · 14 MB/s · 3 min left* and a ✕ to cancel; then the transfer itself starts. The **desktop app** skips the copy: it sends the file straight from where it is, so even a 4 GB file starts at once.
 
+**Sending a folder** (the folder button in the message bar, or a contact's **⋮** → *Send folder*): it's packed into one file, sent, and saved in the incoming folder. A folder over 2 GB goes as a **[Lode](https://github.com/narl3yyy-svg/lode) archive** (`.lode`: deduplicated, compressed per block, with recovery data, every byte checked when unpacked) when this device has the `lode` command (Linux; Lode doesn't run on Windows, macOS or Android); everywhere else, and for smaller folders, it's a `.zip` (any size). A receiving device with Lode unpacks a `.lode` folder by itself into the incoming folder and removes the archive; one without keeps the `.lode` file (open it with Lode, or [Lode Web](https://github.com/narl3yyy-svg/lodeweb) for smaller ones).
+
 In the web UI, pick **several files at once** with the paperclip, or **drag files** from your file manager onto a contact in the sidebar. Progress, speed and a cancel button show in the file's bubble, in that contact's chat only. Images and videos preview in chat during transfer. Click to enlarge in a viewer that zooms with two fingers, a double-tap or the mouse wheel (the rest of the app doesn't zoom; it fits the screen); use **Download file** to save it — you are asked where to save (Android shows the system *Save as* screen; desktop Chrome/Edge show a save dialog, other browsers use their download folder).
 
 **Typing a message:** on a phone or tablet the keyboard's Enter key starts a new line and the blue arrow sends; with a real keyboard (PC, desktop app) Enter sends and **Shift+Enter** starts a new line. Line breaks show in the message on both sides.
@@ -728,13 +731,14 @@ Several **photos or videos sent in a row** (within 2 minutes) show as one **albu
 
 ### Sharing folders and files (E2EE)
 
-Open a chat → **folder icon** in the header (or the contact's **⋮** → *Share folder*). The share window has three tabs:
+A share is **view and download only**: the people you share with can't add, change or delete anything. To work on a folder together, use a [synced folder](#synced-folders) instead.
 
-**Share**
-1. *What*: **a folder** (Choose folder; your default shared folder is pre-filled) or **files** (pick one or more; a private copy is shared, so you can move or edit the originals).
-2. *With*: tick contacts, or pick a **group** (every member who is your contact gets it). Contacts who aren't connected now get the offer automatically the next time they are.
-3. *Name* (optional), *Available for* (5 min … until you stop it), *Downloads per person* (1 … unlimited).
-4. *Password* (optional): recipients must type it to open the share. Tell them another way. It's sent only inside the encrypted connection, you keep only a salted hash, and 5 wrong tries lock the share for 10 minutes.
+Open a chat → **folder icon** in the message bar (or the contact's **⋮** → *Share folder*). The share window has three tabs:
+
+**New share**
+1. *What to share*: **A folder** (*Choose…*: you pick it each time) or **Files** (pick one or more; a private copy is shared, so you can move or edit the originals).
+2. *Share with*: tap the people (in a group chat its members are picked already). Someone who isn't connected now gets the offer the next time they are.
+3. *Options* (folded away; the line shows what's set): *Name they see*, *Available for* (5 min … until you stop it), *Downloads per person* (1 … unlimited) and a *Password*: recipients must type it to open the share. Tell them another way. It's sent only inside the encrypted connection, you keep only a salted hash, and 5 wrong tries lock the share for 10 minutes.
 
 **Shared with me**: tap a share → enter the password if it has one → tap a file to download it (or *Download as ZIP* for a folder). Downloads use the normal encrypted file transfer.
 
@@ -760,17 +764,21 @@ curl -k -H "Authorization: Bearer $AIRGAP_TOKEN" -X POST https://127.0.0.1:9876/
   -d '{"owner_hash":"<owner_hash>","grant_id":"<grant_id>","path":"docs/readme.txt"}'
 ```
 
-### Folder sync
+### Synced folders
 
-Contact's **⋮** → *Sync a folder…* → choose a folder (and the name they see) → *Start syncing*. Your contact gets an invitation and picks where their copy goes (default `Downloads/Airgap/Sync/<name>` on Android). From then on, adding, changing or deleting a file on either side is copied to the other whenever you're both connected: on the same Wi-Fi or directly across networks. Each folder is scanned every 20 seconds and right after you reconnect; *Sync now* doesn't wait.
+One folder, the same on everyone's device, and **everyone in it can add, change and delete files**. Open it with the **sync icon** in the message bar (or a contact's **⋮** → *Sync a folder…*): the *Synced folders* window lists every synced folder, with invitations waiting for you at the top.
+
+- **Start one:** *New synced folder* → ① choose the folder (and, optionally, the name they see) → ② tap the people → *Start syncing*. Each person gets an invitation, picks where their copy goes (default `Downloads/Airgap/Sync/<name>` on Android) and taps *Accept*.
+- **Each folder is a card:** its status (*Up to date*, *Syncing · 3 files*, *Paused*, *Waiting for them to accept*), the number of files, when it last changed, and everyone in it (connected, offline, invited, or *hasn't verified you yet* with *Verify* and *Invite again*). The person who started it can **Add people** or remove someone (×); everyone has *Sync now*, *Pause/Resume* and *Stop syncing* (*Leave* for the others).
+- **Within seconds:** each device looks at the folder every couple of seconds (only what changed is read), and a change that arrives from one person is passed on to the others at once. A file still being copied in is picked up once it's complete. Works on the same Wi-Fi or directly across networks; whoever is offline catches up when they're back.
 
 - **Two-way and incremental.** Only changed files travel, through the normal end-to-end encrypted, resumable file transfer, checked against their SHA-256.
 - **Conflicts.** If you both change the same file before it syncs, both phones keep the same version under the original name and the other one next to it as `name (conflict <date> <device>).ext`. Nothing is lost.
 - **Folders** are copied too, empty ones included: a folder made on either side appears on the other, and deleting the last file in a folder keeps the folder.
 - **Deletes** are copied too, but on the other side the file goes to the hidden `.airgap-sync/trash` folder inside the synced folder for 30 days. A delete on one side and an edit on the other keeps the edit.
-- **One folder, several people.** Sync the same folder with several contacts (one *Sync a folder…* each): your device passes each one's changes on to the others, so everyone keeps the same copy.
-- **Who changed what.** The window shows **Recent changes**: who added, updated or deleted which file, and when. Everyone sees the changes made by the people the folder is shared with; the owner's (whoever started the sync) own files carry no timestamp. A contact can only report their own changes — only the owner's device passes on someone else's.
-- **Pause, resume, stop** from the same window. Stopping (on either side) ends it for both; the files stay where they are.
+- **One folder, several people.** Pick several people (or *Add people* later): your device passes each one's changes on to the others, so everyone keeps the same copy.
+- **Who changed what, and when.** Each card has a **Changes** list: who added, changed or deleted which file or folder, with the date and time, for every change by everyone (your own show as *You*). A contact can only report their own changes; only the device of whoever started the folder passes on someone else's.
+- **Pause, resume, stop** from the same card. Stopping (on either side) ends it for both; the files stay where they are.
 - **Safety.** A contact can only touch the folder of a sync you started or accepted with *that* contact, every path they send is checked (nothing outside the folder, no hidden `.airgap-sync` files), and a file is only sent if it's exactly the version asked for. Both devices need a version with folder sync.
 
 ### Legacy HTTP share sessions (localhost only)
@@ -869,6 +877,7 @@ Full history: [airgap/RELEASE_NOTES.md](airgap/RELEASE_NOTES.md). Click the vers
 - [x] `./install.sh` for Linux; releases built and published by GitHub Actions, Android APK included (0.18.0–0.18.1)
 - [x] Screen sharing in calls; files, folders and shared folders in group chats (0.18.1)
 - [x] Shared folders sync folders too, empty ones included; Manage from *My shares* (0.18.2)
+- [x] Verify each other in one tap; Synced folders window, updates within seconds, every change timestamped; view-only Share; New folder in the folder picker (0.18.3)
 
 **Done (v0.17)**
 

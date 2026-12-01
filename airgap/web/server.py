@@ -144,6 +144,13 @@ def create_app(node: AirgapNode, *, token: str | None = None) -> web.Application
                 f"Refused {data.get('what', 'something')} from {who.name if who else hid[:8]}",
                 f"unverified-{hid}",
             )
+        elif kind == "verify_status" and data.get("verified_me") and not data.get("verified"):
+            notify_if_no_ui(
+                "Verify contact",
+                f"{data.get('name') or hid[:8]} verified you. Check the safety numbers to verify "
+                "them too",
+                f"verify-{hid}",
+            )
         elif kind == "sync_invite":
             sync = data.get("sync") or {}
             notify_if_no_ui(
@@ -162,6 +169,7 @@ def create_app(node: AirgapNode, *, token: str | None = None) -> web.Application
             "sync_invite",
             "sync_update",
             "refused_unverified",
+            "verify_status",
         ):
             await broadcast_event(node, kind, data)
         else:

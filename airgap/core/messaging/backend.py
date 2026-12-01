@@ -55,6 +55,13 @@ from airgap.utils.tasks import spawn
 
 log = get_logger(__name__)
 
+# Call media halves (see _send_media_halves): mark (never a real source port:
+# the relay's ports are below it), packet id, which half, how many halves.
+MEDIA_FRAG = struct.Struct(">HIBB")
+MEDIA_FRAG_MARK = 0xFFFF
+MEDIA_FRAG_MARK_BYTES = b"\xff\xff"
+MEDIA_FRAG_MIN = 600
+
 # Over Tor only the connection setup goes (handshake, keep-alive, addresses,
 # hole punching, pairing, receipts, cancels): Tor is the doorbell. Messages,
 # files, calls, groups, shares and sync wait for the direct connection.
@@ -141,6 +148,9 @@ class MessagingBackend(
         self._declined_requests: set[str] = set()
         self._dial_tasks: dict[str, asyncio.Task[None]] = {}
         self.call_relay: Any = None
+        # Call media split in two to fit a datagram: (contact, id) -> (when, parts)
+        self._media_frags: dict[tuple[str, int], tuple[float, list[bytes | None]]] = {}
+        self._media_frag_id = 0
 
         # Event callbacks for web UI
         self._on_message: EventCallback | None = None
@@ -731,7 +741,9 @@ class MessagingBackend(
         elif msg_type == MessageType.SYNC:
             if data.get("op") != "invite":
                 return False
-            await self._send_sync(hash_id, {"op": "stop", "id": str(data.get("id", ""))[:64]})
+            await self._send_sync(hash_id, {
+                "op": "stop", "id": str(data.get("id", ""))[:64], "reason": "not_verified",
+            })
             what = "a folder sync"
         else:
             return False
@@ -1223,10 +1235,9 @@ class MessagingBackend(
             return
         body = struct.pack(">HH", src_port, dst_port) + payload
         try:
-            if (
-                link.transport == "tcp"
-                and self.tcp_transport
-                and self.tcp_transport.send_datagram(link.transport_peer_id, body)
+            if link.transport == "tcp" and self.tcp_transport and (
+                self.tcp_transport.send_datagram(link.transport_peer_id, body)
+                or self._send_media_halves(link.transport_peer_id, body)
             ):
                 # Direct UDP: as a datagram, never waiting behind lost packets.
                 # The UDP layer encrypts and authenticates it with keys only the
@@ -1252,7 +1263,47 @@ class MessagingBackend(
         if link and link.handshake_complete and self.is_trusted(link.hash_id):
             self._handle_call_media(link.hash_id, body)
 
+    def _send_media_halves(self, peer_id: str, body: bytes) -> bool:
+        """A video packet one datagram can't hold (they're ~1200 bytes, about
+        what fits): sent as two halves instead of falling back to the ordered
+        stream, where it waited behind everything else and the picture froze.
+        Only for a direct UDP connection (TCP takes any size anyway)."""
+        if len(body) < MEDIA_FRAG_MIN or self.tcp_transport is None:
+            return False
+        self._media_frag_id = (self._media_frag_id + 1) & 0xFFFFFFFF
+        half = (len(body) + 1) // 2
+        for i, part in enumerate((body[:half], body[half:])):
+            head = MEDIA_FRAG.pack(MEDIA_FRAG_MARK, self._media_frag_id, i, 2)
+            if not self.tcp_transport.send_datagram(peer_id, head + part):
+                return i > 0  # (the first half went: the packet is lost, as media may be)
+        return True
+
+    def _join_media_half(self, hash_id: str, body: bytes) -> bytes | None:
+        if len(body) <= MEDIA_FRAG.size:
+            return None
+        _mark, fid, idx, total = MEDIA_FRAG.unpack_from(body)
+        if total != 2 or idx > 1:
+            return None
+        now = time.monotonic()
+        if len(self._media_frags) > 256:
+            for key, (at, _parts) in list(self._media_frags.items()):
+                if now - at > 1.0:
+                    del self._media_frags[key]
+        key = (hash_id, fid)
+        at, parts = self._media_frags.get(key, (now, [None, None]))
+        parts[idx] = body[MEDIA_FRAG.size:]
+        if parts[0] is None or parts[1] is None:
+            self._media_frags[key] = (at, parts)
+            return None
+        self._media_frags.pop(key, None)
+        return parts[0] + parts[1]
+
     def _handle_call_media(self, hash_id: str, body: bytes) -> None:
+        if body[:2] == MEDIA_FRAG_MARK_BYTES:
+            joined = self._join_media_half(hash_id, body)
+            if joined is None:
+                return
+            body = joined
         if self.call_relay is None or len(body) < 4:
             return
         src_port, dst_port = struct.unpack(">HH", body[:4])
@@ -1566,6 +1617,9 @@ class MessagingBackend(
                 if meta.get("is_folder_zip"):
                     msg.metadata["is_folder_zip"] = True
                     msg.metadata["folder_name"] = meta.get("folder_name")
+                for key in ("is_folder_lode", "unpacked_to", "unpack_failed"):
+                    if meta.get(key):
+                        msg.metadata[key] = meta[key]
                 if notify:
                     self._persist_messages()
                 if notify and self._on_message:
@@ -1581,6 +1635,7 @@ class MessagingBackend(
         filename: str | None = None,
         group_id: str = "",
         group_copy: bool = False,
+        lode_folder: bool = False,
     ) -> dict[str, Any] | None:
         self.resume_reaching(recipient_hash)
         if not self.trusted.is_trusted(recipient_hash):
@@ -1597,7 +1652,7 @@ class MessagingBackend(
             # request open for a slow Tor dial.
             transfer = await self.queue_file(
                 recipient_hash, path, transport=effective_transport, filename=filename,
-                group_id=group_id,
+                group_id=group_id, lode_folder=lode_folder,
             )
             link = self.data_link(recipient_hash)
             if link:
@@ -1612,6 +1667,7 @@ class MessagingBackend(
                 transport=link.transport,
                 filename=filename,
                 group_id=group_id,
+                lode_folder=lode_folder,
             )
             link_transport = link.transport
         if not transfer:
@@ -1632,15 +1688,39 @@ class MessagingBackend(
         self, recipient_hash: str, folder: Path, *, transport: str = "tcp",
         group_id: str = "", group_copy: bool = False,
     ) -> dict[str, Any] | None:
-        from airgap.utils.files import FolderZipError, zip_path_to_temp_async
+        from airgap.utils import lode
+        from airgap.utils.files import (
+            FolderZipError,
+            folder_payload_size,
+            folder_zip_temp_dir,
+            zip_path_to_temp_async,
+        )
 
         root = folder.resolve()
         if not root.is_dir():
             return None
         zip_path: Path | None = None
+        # A folder over 2 GB goes as a Lode archive where this device has Lode
+        # (Linux); otherwise, and for smaller folders, as a zip.
+        lode_cmd = lode.find_lode()
+        as_lode = False
+        if lode_cmd:
+            try:
+                as_lode = await asyncio.to_thread(folder_payload_size, root) > lode.LODE_OVER
+            except OSError:
+                as_lode = False
         try:
-            zip_path = await zip_path_to_temp_async(root)
-            display_name = f"{root.name}.zip"
+            if as_lode and lode_cmd:
+                try:
+                    zip_path = await lode.create_archive(lode_cmd, root, folder_zip_temp_dir())
+                    display_name = f"{root.name}{lode.LODE_SUFFIX}"
+                except lode.LodeError as exc:
+                    log.warning("Lode couldn't pack %s (%s): sending a zip", root, exc)
+                    as_lode = False
+            if not as_lode:
+                zip_path = await zip_path_to_temp_async(root)
+                display_name = f"{root.name}.zip"
+            assert zip_path is not None
             result = await self.send_file(
                 recipient_hash,
                 zip_path,
@@ -1648,12 +1728,15 @@ class MessagingBackend(
                 filename=display_name,
                 group_id=group_id,
                 group_copy=group_copy,
+                lode_folder=as_lode,
             )
             if result:
                 transfer = self._transfers.get(result.get("id", ""))
                 if transfer:
                     transfer.metadata["folder_name"] = root.name
                     transfer.metadata["is_folder_zip"] = True
+                    if as_lode:
+                        transfer.metadata["is_folder_lode"] = True  # (they unpack it)
                     transfer.metadata["temp_zip_path"] = str(zip_path)
                     result = transfer.to_dict()
                     await self._update_file_message(result)

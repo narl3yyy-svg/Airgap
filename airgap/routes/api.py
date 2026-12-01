@@ -36,6 +36,7 @@ if TYPE_CHECKING:
 
 
 DESKTOP_RESTART_CODE = 75  # (desktop/main.js starts the node again on this exit code)
+DESKTOP_RELAUNCH_CODE = 76  # (desktop/main.js restarts the whole app: an update was installed)
 
 
 def _start_again() -> None:
@@ -620,11 +621,8 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
             if not folder or not folder.is_relative_to(base) or folder == base:
                 return web.json_response({"error": "upload the files first"}, status=400)
         else:
-            folder = (
-                _validate_path(path_str, must_exist=True)
-                if path_str
-                else node.settings.resolved_shared_folder()
-            )
+            # You choose the folder each time (there's no default shared folder).
+            folder = _validate_path(path_str, must_exist=True) if path_str else None
         if not folder or not folder.is_dir():
             return web.json_response({"error": "folder not found"}, status=404)
         try:
@@ -1011,6 +1009,22 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
         dirs_only = request.rel_url.query.get("dirs_only") in ("1", "true", "yes")
         return web.json_response(list_directory(path, dirs_only=dirs_only))
 
+    async def make_folder(request: web.Request) -> web.Response:
+        from airgap.utils.folders import make_directory
+
+        data = await request.json()
+        try:
+            made = make_directory(str(data.get("parent", "")), str(data.get("name", "")))
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except FileExistsError:
+            return web.json_response({"error": "A folder with that name is already there"},
+                                     status=409)
+        except OSError as exc:
+            return web.json_response({"error": f"Couldn't make the folder: {exc.strerror}"},
+                                     status=500)
+        return web.json_response({"path": str(made)})
+
     async def delete_folder(request: web.Request) -> web.Response:
         from airgap.utils.folders import delete_directory
 
@@ -1077,6 +1091,24 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
         spawn(_do_restart())
         return web.json_response({"restarting": True})
 
+    async def relaunch(_request: web.Request) -> web.Response:
+        """An update was installed while this kept running: start the new one
+        (under the desktop app, the whole app, not just the node)."""
+        from airgap.utils.platform import is_android
+
+        if is_android():
+            return web.json_response({"restarting": False}, status=409)
+
+        async def _do() -> None:
+            await asyncio.sleep(0.5)
+            await node.stop()
+            if os.environ.get("AIRGAP_DESKTOP") == "1":
+                os._exit(DESKTOP_RELAUNCH_CODE)
+            _start_again()
+
+        spawn(_do())
+        return web.json_response({"restarting": True})
+
     # ── Folder sync ──
 
     def _sync_default_root(name: str) -> str:
@@ -1128,6 +1160,13 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
         try:
             view = await node.backend.accept_sync(sid, path)
         except (ValueError, OSError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response(view)
+
+    async def sync_reinvite(request: web.Request) -> web.Response:
+        try:
+            view = await node.backend.reinvite_sync(_sync_id(request))
+        except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
         return web.json_response(view)
 
@@ -1429,15 +1468,18 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
     app.router.add_get("/api/settings", settings_get)
     app.router.add_post("/api/settings", settings_post)
     app.router.add_get("/api/browse", browse_folders)
+    app.router.add_post("/api/browse/mkdir", make_folder)
     app.router.add_post("/api/folders/delete", delete_folder)
     app.router.add_post("/api/identities/{transport}/regenerate", identity_regenerate)
     app.router.add_delete("/api/identities/{transport}", identity_delete)
     app.router.add_get("/api/release-notes", release_notes)
     app.router.add_post("/api/restart", restart)
+    app.router.add_post("/api/relaunch", relaunch)
     app.router.add_get("/api/sync", sync_list)
     app.router.add_post("/api/sync", sync_create)
     app.router.add_post("/api/sync/{sync_id}/accept", sync_accept)
     app.router.add_post("/api/sync/{sync_id}/decline", sync_decline)
+    app.router.add_post("/api/sync/{sync_id}/reinvite", sync_reinvite)
     app.router.add_post("/api/sync/{sync_id}/pause", sync_pause)
     app.router.add_post("/api/sync/{sync_id}/now", sync_now)
     app.router.add_delete("/api/sync/{sync_id}", sync_remove)

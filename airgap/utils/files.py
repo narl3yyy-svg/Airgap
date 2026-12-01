@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shutil
 import tempfile
 import zipfile
 from pathlib import Path
@@ -12,7 +13,7 @@ from pathlib import Path
 from airgap.utils.platform import data_dir
 
 CHUNK_SIZE = 1024 * 1024  # 1 MiB default read chunk
-MAX_FOLDER_ZIP_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
+MAX_FOLDER_ZIP_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB: bigger folders zip with level 1
 
 
 class FolderZipError(Exception):
@@ -134,20 +135,28 @@ def zip_path_to_temp(path: Path, *, temp_dir: Path | None = None) -> Path:
         raise FileNotFoundError(resolved)
 
     payload_size = folder_payload_size(resolved)
-    if payload_size > MAX_FOLDER_ZIP_BYTES:
-        raise FolderZipError(
-            f"Folder is too large to zip ({human_size(payload_size)}; "
-            f"limit {human_size(MAX_FOLDER_ZIP_BYTES)})"
-        )
-
     work_dir = ensure_dir(temp_dir or folder_zip_temp_dir())
+    # Any size (zip64); it only has to fit on this disk while it's sent.
+    try:
+        free = shutil.disk_usage(work_dir).free
+    except OSError:
+        free = payload_size + 1
+    if payload_size + 64 * 1024 * 1024 > free:
+        raise FolderZipError(
+            f"Not enough free space to pack this folder ({human_size(payload_size)}; "
+            f"{human_size(free)} free)"
+        )
     fd, tmp_name = tempfile.mkstemp(suffix=".zip", prefix="airgap-folder-", dir=str(work_dir))
     os.close(fd)
     zip_path = Path(tmp_name)
     base_name = resolved.name
 
     try:
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        # Big folders (mostly photos and videos, already compressed) with the
+        # fastest setting: packing them shouldn't take longer than sending.
+        level = 1 if payload_size > MAX_FOLDER_ZIP_BYTES else 6
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=level,
+                             allowZip64=True) as zf:
             if resolved.is_file():
                 zf.write(resolved, resolved.name)
             else:

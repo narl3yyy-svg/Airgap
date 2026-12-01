@@ -529,6 +529,7 @@ class ConnectMixin:
             # take over from the radio later.
             await self.send_rendezvous(remote_hash)
         if self.is_trusted(remote_hash):
+            await self.send_verify_status(remote_hash)
             await self.send_pending_share_offers(remote_hash)
             await self.sync_link_up(remote_hash)
         await self.sync_groups_with(remote_hash)

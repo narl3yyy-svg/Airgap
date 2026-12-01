@@ -79,6 +79,9 @@ class TrustedPeer:
     # The safety number (hex digest) you confirmed for this contact; it counts
     # only while it still matches both sides' keys (see airgap.core.verify).
     verified: str = ""
+    # They told us (inside the session) that they have verified *us*. Only a
+    # hint for the app (who still has to verify whom); it grants nothing.
+    verified_me: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -217,6 +220,7 @@ class TrustedStore:
         pq_key: str | None = None,
         pq_expect: str | None = None,
         verified: str | None = None,
+        verified_me: bool | None = None,
     ) -> TrustedPeer | None:
         peer = self._peers.get(hash_id)
         if not peer:
@@ -249,5 +253,7 @@ class TrustedStore:
             peer.pq_expect = pq_expect
         if verified is not None:
             peer.verified = verified
+        if verified_me is not None:
+            peer.verified_me = verified_me
         self.save()
         return peer

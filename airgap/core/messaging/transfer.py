@@ -175,6 +175,19 @@ class _Incoming:
 PART_SUFFIX = ".airgap-part"
 
 
+def _free_space(folder: Path) -> int:
+    """Free bytes on the disk ``folder`` is on. A folder that doesn't exist
+    (yet), like a download folder deleted since it was chosen, is measured at
+    the nearest folder above it that does: it's made when the file arrives."""
+    target = Path(folder)
+    for candidate in (target, *target.parents):
+        try:
+            return shutil.disk_usage(candidate).free
+        except OSError:
+            continue
+    return 2**62  # (nothing to measure: let the write itself fail if it must)
+
+
 def part_path(dest: Path) -> Path:
     """Where a download's bytes go until verified: hidden (a leading dot; the
     gallery and media scanner skip it), next to its final name so the move
@@ -726,6 +739,7 @@ class TransferMixin:
         filename: str | None = None,
         sync: dict[str, Any] | None = None,
         group_id: str = "",
+        lode_folder: bool = False,
     ) -> FileTransfer | None:
         link = self.get_link(recipient_hash)
         if not link or not link.handshake_complete:
@@ -738,6 +752,8 @@ class TransferMixin:
             transfer.metadata["sync"] = sync
         if group_id:
             transfer.metadata["group_id"] = group_id  # (shown in that group's chat)
+        if lode_folder:
+            transfer.metadata["is_folder_lode"] = True  # (the offer says: unpack it)
         transfer.state = TransferState.OFFERED
         await self._send_file_offer(link, transfer)
         return transfer
@@ -750,6 +766,7 @@ class TransferMixin:
         transport: str = "tcp",
         filename: str | None = None,
         group_id: str = "",
+        lode_folder: bool = False,
     ) -> FileTransfer:
         """Create an outgoing transfer for a contact with no session yet.
 
@@ -758,6 +775,8 @@ class TransferMixin:
         transfer = self._new_outgoing(recipient_hash, path, transport, filename)
         if group_id:
             transfer.metadata["group_id"] = group_id
+        if lode_folder:
+            transfer.metadata["is_folder_lode"] = True
         transfer.state = TransferState.PAUSED
         log.info("Contact %s unreachable — file %s queued", recipient_hash[:8], transfer.id)
         return transfer
@@ -776,6 +795,8 @@ class TransferMixin:
             offer["sync"] = transfer.metadata["sync"]
         if transfer.metadata.get("group_id"):
             offer["group"] = transfer.metadata["group_id"]
+        if transfer.metadata.get("is_folder_lode"):
+            offer["folder"] = "lode"  # (a folder: unpack it, if you have Lode)
         packet = self._seal(link, MessageType.FILE_OFFER, encode_payload(offer))
         await self._send_raw(link.transport_peer_id, link.transport, packet)
 
@@ -879,10 +900,7 @@ class TransferMixin:
             log.warning("Too many unfinished files from %s — offer refused", hash_id[:8])
             await self._send_reject(hash_id, transfer_id, "busy")
             return
-        try:
-            free = shutil.disk_usage(self._transfer_dir).free
-        except OSError:
-            free = size + 1
+        free = _free_space(self.sync_free_space_dir(data.get("sync")) or self._transfer_dir)
         promised = sum(  # (bytes other unfinished downloads will still write)
             max(0, t.size - t.offset) for t in self._transfers.values()
             if t.state not in TERMINAL and not self._is_outgoing(t) and not t.metadata.get("ask")
@@ -921,6 +939,10 @@ class TransferMixin:
             transfer.metadata["ttl"] = ttl  # the sender's disappearing timer
         if sync_meta is not None:
             transfer.metadata["sync"] = sync_meta
+        if sync_meta is None and data.get("folder") == "lode" and filename.endswith(".lode"):
+            transfer.metadata["is_folder_lode"] = True
+            transfer.metadata["is_folder_zip"] = True
+            transfer.metadata["folder_name"] = filename[: -len(".lode")]
         group_id = self.file_group(hash_id, data.get("group"))
         if group_id and sync_meta is None:
             transfer.metadata["group_id"] = group_id  # sent to a group we share
@@ -1185,6 +1207,32 @@ class TransferMixin:
         await self._emit_transfer_progress(transfer, force=True)
         if ok and self._on_transfer_complete and not transfer.metadata.get("sync"):
             await self._on_transfer_complete(transfer.to_dict())
+        if ok and transfer.metadata.get("is_folder_lode"):
+            await self._unpack_lode_folder(transfer)
+
+    async def _unpack_lode_folder(self: MessagingBackend, transfer: FileTransfer) -> None:
+        """A folder that came as a Lode archive: unpacked next to it (Lode
+        checks every byte as it does), then the archive is removed. Without
+        Lode here, the .lode file stays as it is."""
+        from airgap.utils import lode
+
+        lode_cmd = lode.find_lode()
+        archive = transfer.path
+        if not lode_cmd or not archive.is_file():
+            return
+        try:
+            made = await lode.extract_archive(lode_cmd, archive, archive.parent)
+        except (lode.LodeError, OSError) as exc:
+            log.warning("Unpacking %s failed: %s (the .lode file is kept)", archive.name, exc)
+            transfer.metadata["unpack_failed"] = True
+        else:
+            log.info("Unpacked %s into %s", archive.name, ", ".join(p.name for p in made))
+            transfer.metadata["unpacked_to"] = str(made[0]) if made else str(archive.parent)
+            with contextlib.suppress(OSError):
+                archive.unlink()
+        self._journal_changed()
+        await self._update_file_message(transfer.to_dict())
+        await self._emit_transfer_progress(transfer, force=True)
 
     async def _rx_close(
         self: MessagingBackend, rx: _Incoming, *, delete: bool, wait: bool = True

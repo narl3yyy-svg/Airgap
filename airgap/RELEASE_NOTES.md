@@ -1,5 +1,74 @@
 # Airgap Release Notes
 
+## v0.18.3 (2026-11-30)
+
+### Sending files to a contact
+- **Why files didn't arrive:** files, calls, shares and synced folders are
+  only accepted from a contact the *receiver* has verified (safety numbers).
+  Verifying on one side wasn't enough, chat still worked, and an ordinary
+  file's bubble only said "Transfer failed".
+- **Verify each other in one tap:** when you verify a contact, their Airgap
+  is told and asks them to check the numbers too. Before you send a file to
+  someone who hasn't verified you yet, Airgap says so and offers to compare
+  numbers now. A refused file now says why in the chat, with a **Verify now**
+  button, and the person it was sent to gets the same offer.
+- **Files no longer refused as "no room"** when the download folder had
+  been deleted or moved since it was chosen: the space is measured where the
+  file will go, and the folder is made again.
+
+### Synced folders (edit together)
+- Their own **Synced folders** window (the sync icon in the message bar, or
+  a contact's *Sync a folder…*): invitations at the top, then a card per
+  folder with its status, everyone in it, *Sync now*, *Add people*,
+  *Pause/Resume* and *Stop syncing*.
+- **Within seconds:** a file put in a synced folder reaches everyone in a
+  few seconds, by itself (no *Sync now*), passed on to every person in the
+  folder. Files still being copied in are taken once they're complete.
+- **Every change has a timestamp:** who added, changed or deleted which file
+  or folder, and when, for everyone, the person who started it included.
+- A contact who refused an invitation because they hadn't verified you yet
+  shows as such, with *Verify* and *Invite again*.
+
+### Sharing (view only)
+- *Share files* is now only for sharing: the people you share with can view
+  and download, never change anything. Three short steps (what, with whom,
+  options folded away); editable folders moved to *Synced folders*.
+- No more *Default shared folder* in Settings: you choose what to share each
+  time. (*Incoming files folder* stays: files and folders sent in a chat
+  still go there.)
+
+### Folder picker
+- Cleaner: a path you can tap back through, an up button, folders first with
+  the files shown greyed, and **New folder**.
+
+### Big folders as Lode archives
+- A folder over 2 GB sent in a chat goes as a **Lode** archive (`.lode`:
+  deduplicated, compressed per block, with recovery data) when this device
+  has the `lode` command (Linux). Everywhere else, and for smaller folders,
+  it's a zip, now of any size (folders over 2 GB used to be refused).
+- A receiving device with Lode unpacks the folder by itself (Lode checks
+  every byte) and removes the archive; one without keeps the `.lode` file.
+
+### Calls and screen sharing
+- **Screen sharing no longer freezes or stays blank** on the other side over
+  a direct connection: video packets were slightly too big for one direct
+  datagram and fell back to the slow ordered path. They now travel as two
+  datagrams. A shared screen is also capped at 1080p, 15 frames a second and
+  2 Mbit/s, so it fits what the connection carries.
+- **Share your screen in any call:** in a voice call too, and after answering
+  a video call with voice only. The picture shows while it's shared.
+
+### Updates take effect
+- Installing an update while Airgap kept running in the tray left the old
+  version running (the status bar still showed the old number while the
+  release notes showed the new one). Opening Airgap after an update now
+  restarts it as the new version, and if the old one is still running the
+  app shows **Restart now**. *(Updating from 0.18.2 or older: quit Airgap from
+  the tray icon once, then open it again.)*
+
+Install the update on every device: older versions don't send the
+"verified you" notice.
+
 ## v0.18.2 (2026-11-30)
 
 ### Shared folders: folders sync too
