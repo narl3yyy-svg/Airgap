@@ -5680,6 +5680,10 @@
     getSettings: () => state.settings,
     // (A call shrunk to its small window: show the chat with that contact.)
     openChat: (hash, name) => selectPeer(hash, name || peerByHash(hash)?.name || ""),
+    myHash: () => state.myHashes?.tcp || Object.values(state.myHashes || {})[0] || "",
+    // Contacts you could add to a call (verified, not blocked).
+    callableContacts: () => (state.trusted || []).filter((p) => !p.blocked && p.verified)
+      .map((p) => ({ hash: p.hash_id, name: p.name || p.hash_id.slice(0, 8), online: isPeerLinked(p.hash_id) })),
     getSelected: () => (state.selectedPeer
       ? { hash: state.selectedPeer, name: state.selectedName || state.selectedPeer.slice(0, 8) }
       : null),

@@ -57,6 +57,8 @@ class AirgapNode:
         kind = str(signal.get("type", ""))
         call_id = str(signal.get("call_id", ""))
         pending = self.pending_call
+        if event is not None and kind == "offer" and call_id and signal.get("leg"):
+            return  # (someone joining a group call you're in: no ringing)
         if event is not None and kind == "offer" and call_id:
             if pending and pending["hash_id"] != hash_id:
                 return  # already ringing for someone else; the UI answers "busy"

@@ -36,8 +36,11 @@ on the device is encrypted too.
 </table>
 
 > [!NOTE]
-> **Version 0.18.5.** Calls and screen sharing work on a computer with no
-> microphone or camera. **Synced folders** have their own button at the top
+> **Version 0.18.6.** **Group calls**: add verified contacts to a call (up to
+> 6 people), and whoever started it can remove someone for a while. On the
+> desktop the call floats outside Airgap (drag and resize it), and clicking
+> your own picture shares a screen. Calls and screen sharing work on a
+> computer with no microphone or camera. **Synced folders** have their own button at the top
 > of the sidebar, and the window lists your folders first. *Share folder* is
 > gone: send a file or a folder in the chat, or sync a folder to work on it
 > together. Screen sharing on KDE Plasma / GNOME (Wayland) no longer closes
@@ -60,11 +63,11 @@ Get the latest version from **[GitHub Releases](https://github.com/narl3yyy-svg/
 
 | Platform | Download | Requirements |
 |:--|:--|:--|
-| <img src="https://img.shields.io/badge/-Windows-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows" /> | `Airgap-0.18.5-windows-x64-setup.exe` | Windows 10/11, x64 |
-| <img src="https://img.shields.io/badge/-macOS-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" /> | `Airgap-0.18.5-macos-arm64.dmg` | macOS 12+, Apple silicon (M1 and newer) |
-| <img src="https://img.shields.io/badge/-Android-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" /> | `Airgap-0.18.5.apk` | Android 8+ |
-| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.5-linux-amd64.deb` | Ubuntu 22.04+ / Kubuntu / Debian 12+, x64 ([install](#desktop-app-linux-ubuntu--kubuntu--debian-x64)) |
-| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.5-source.zip` | Python 3.12+ ([from source](#installation)) |
+| <img src="https://img.shields.io/badge/-Windows-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows" /> | `Airgap-0.18.6-windows-x64-setup.exe` | Windows 10/11, x64 |
+| <img src="https://img.shields.io/badge/-macOS-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" /> | `Airgap-0.18.6-macos-arm64.dmg` | macOS 12+, Apple silicon (M1 and newer) |
+| <img src="https://img.shields.io/badge/-Android-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" /> | `Airgap-0.18.6.apk` | Android 8+ |
+| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.6-linux-amd64.deb` | Ubuntu 22.04+ / Kubuntu / Debian 12+, x64 ([install](#desktop-app-linux-ubuntu--kubuntu--debian-x64)) |
+| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.6-source.zip` | Python 3.12+ ([from source](#installation)) |
 
 Python and Tor are built into the Windows, macOS, Linux (.deb) and Android apps: nothing else to install.
 
@@ -576,7 +579,11 @@ Tap the contact's name at the top of a chat, the **⋮** next to a contact, or l
 
 ### Calls
 
-**Screen sharing.** The screen button next to the call buttons (desktop app and desktop browsers) starts a call that shows your screen instead of your camera; during any video call the screen button in the call switches between camera and screen. In the desktop app you pick a screen or a window (macOS shows its own picker). The screen travels like the camera picture: inside the encrypted session, never through a server.
+**Group calls.** In a call, *People* (top left, next to *Chat*) lists who's in it. Whoever started the call can **Add** verified contacts, up to 6 people. Their phone rings showing who's in the call, and once they answer they connect to everyone else. They can also **Remove** someone for 1, 5 or 15 minutes, or until the call ends; that person can't be added back or rejoin until then. Everyone connects to everyone (each pair end-to-end encrypted), so people who aren't each other's verified contacts won't see or hear each other.
+
+**Floating call window (desktop app).** *Chat* during a video call or screen share opens the system's picture-in-picture window: drag it anywhere on the screen, resize it, mute or hang up from it, and use its *back* button to return to the full call.
+
+**Screen sharing.** Click your own picture in a call (top right; grey on a computer with no camera) to share a screen or a window instead, and again to go back. The screen button next to the call buttons (desktop app and desktop browsers) starts a call that shows your screen instead of your camera; during any video call the screen button in the call switches between camera and screen. In the desktop app you pick a screen or a window (macOS shows its own picker). The screen travels like the camera picture: inside the encrypted session, never through a server.
 
 **Files in groups.** The paperclip and folder buttons work in group chats too: each member who is your contact gets the file as a normal end-to-end encrypted transfer, and it shows once in the group chat. Members who aren't your contacts can't get files from you (you're told who was left out).
 
@@ -832,6 +839,7 @@ Full history: [airgap/RELEASE_NOTES.md](airgap/RELEASE_NOTES.md). Click the vers
 - [x] Verify each other in one tap; Synced folders window, updates within seconds, every change timestamped; New folder in the folder picker; Lode archives for big folders (0.18.3)
 - [x] Synced folders button at the top; *Share folder* removed (send or sync instead); screen sharing on Wayland (0.18.4)
 - [x] Calls and screen sharing without a microphone or camera (0.18.5)
+- [x] Group calls (add people, remove for a while), floating call window on the desktop, click your picture to share a screen (0.18.6)
 
 **Done (v0.17)**
 

@@ -287,6 +287,7 @@
     $("#call-minimize")?.classList.toggle("hidden", mode === "incoming");
     if (mode === "incoming") expand();  // (a ringing call is always full screen)
     if (call.video && mode !== "incoming") showSwitchIfTwoCameras();
+    renderTiles();
     updateButtons();
     nativeCall();
   }
@@ -435,6 +436,11 @@
     }
     try { await sender?.replaceTrack(track || null); } catch (_) { /* keeps the old sender state */ }
     if (track) await tuneVideoSender(sender, screen);
+    for (const leg of legs.values()) {  // (everyone else in a group call sees it too)
+      const ls = videoSenderOf(leg.pc);
+      try { await ls?.replaceTrack(track || null); } catch (_) { /* keeps its state */ }
+      if (track) await tuneVideoSender(ls, screen);
+    }
     const lv = $("#call-local-video");
     if (lv) {
       lv.srcObject = null;
@@ -534,14 +540,61 @@
       ov.classList.add("mini");
       ov.setAttribute("aria-modal", "false");
       if (call.peer) app().openChat?.(call.peer, call.peerName);
+      enterPip().then((floating) => ov.classList.toggle("floating", floating));
     }
     return true;
   }
 
+  /* ── Desktop app: the small call window floats outside Airgap ──
+   * Back to the chat during a video call opens the system's picture-in-
+   * picture window: drag it anywhere on the screen, resize it, hang up or
+   * mute from it; its "back" button (or clicking it) brings the full call
+   * view back in Airgap. */
+  const pipWanted = () => !!window.airgapDesktop && !!document.pictureInPictureEnabled;
+  let pipActive = false;
+
+  async function enterPip() {
+    const rv = $("#call-remote-video");
+    const hasPicture = call.remote?.getVideoTracks().some((t) => t.readyState === "live" && !t.muted);
+    if (!pipWanted() || !rv || !hasPicture || pipActive) return false;
+    try {
+      await rv.play?.();
+      await rv.requestPictureInPicture();
+      pipActive = true;
+      setPipActions();
+      return true;
+    } catch (_) {
+      return false;  // (not allowed right now: the small window in Airgap stays)
+    }
+  }
+
+  function exitPip() {
+    if (!pipActive) return;
+    pipActive = false;
+    if (document.pictureInPictureElement) document.exitPictureInPicture?.().catch(() => {});
+  }
+
+  function setPipActions() {
+    const ms = navigator.mediaSession;
+    if (!ms?.setActionHandler) return;
+    const set = (action, fn) => { try { ms.setActionHandler(action, fn); } catch (_) { /* unsupported */ } };
+    set("hangup", () => hangup());
+    set("togglemicrophone", () => { toggleMute(); syncPipState(); });
+    set("togglecamera", () => { toggleCamera(); syncPipState(); });
+    syncPipState();
+  }
+
+  function syncPipState() {
+    const ms = navigator.mediaSession;
+    try { ms?.setMicrophoneActive?.(!call.muted); } catch (_) { /* unsupported */ }
+    try { ms?.setCameraActive?.(!call.cameraOff); } catch (_) { /* unsupported */ }
+  }
+
   function expand() {
+    exitPip();
     const ov = $("#call-overlay");
     if (!ov) return;
-    ov.classList.remove("mini");
+    ov.classList.remove("mini", "floating");
     ov.style.left = ov.style.top = ov.style.right = ov.style.bottom = "";
     ov.setAttribute("aria-modal", "true");
   }
@@ -612,6 +665,14 @@
     clearInterval(call.latencyTimer);
     $("#call-latency")?.classList.add("hidden");
     try { call.pc?.close(); } catch (_) { /* ignore */ }
+    for (const leg of legs.values()) {
+      clearTimeout(leg.ringTimer);
+      try { leg.pc.close(); } catch (_) { /* gone */ }
+    }
+    legs.clear();
+    renderTiles();
+    $("#call-people")?.classList.add("hidden");
+    exitPip();
     call.local?.getTracks().forEach((t) => t.stop());
     Object.assign(call, {
       id: null, peer: null, peerName: "", video: false, pc: null, local: null,
@@ -619,7 +680,7 @@
       ringTimer: null, muted: false, cameraOff: false, speaker: false,
       startedAt: 0, lostAt: 0, recoverTimer: null, restarting: false, facing: "user", switching: false,
       narrow: false, connectTimer: null, healthTimer: null, recovering: false, latencyTimer: null,
-      sharing: false, remoteVideo: false,
+      sharing: false, remoteVideo: false, host: null, group: null, roster: new Map(), kicked: {},
     });
     $("#call-overlay")?.classList.remove("rear-camera", "screen-sharing");
     $("#call-share-screen")?.classList.remove("active");
@@ -709,6 +770,13 @@
         signal(call.peer, { type: "ice", call_id: call.id, candidate: ev.candidate.toJSON() });
       }
     };
+    wirePrimary(pc);
+    return pc;
+  }
+
+  /** The handlers of the call's main connection (also for one promoted to it
+   *  when the person shown big leaves a group call). */
+  function wirePrimary(pc) {
     pc.ontrack = (ev) => {
       if (!call.remote) call.remote = new MediaStream();
       if (!call.remote.getTracks().includes(ev.track)) call.remote.addTrack(ev.track);
@@ -767,7 +835,6 @@
         }
       }
     };
-    return pc;
   }
 
   /** A picture that starts after the call did (a screen swapped in): make
@@ -912,7 +979,7 @@
     }
     Object.assign(call, {
       id: newCallId(), peer, peerName, video, role: "caller", state: "outgoing",
-      speaker: video, narrow,
+      speaker: video, narrow, host: me(), roster: new Map(), kicked: {}, group: null,
     });
     showOverlay("outgoing");
     setStatus("Starting…");
@@ -999,16 +1066,32 @@
       signal(from, { type: "busy", call_id: sig.call_id });
       return;
     }
+    const out = kickedFrom.get(sig.call_id);
+    if (out !== undefined && (out === -1 || out > Date.now())) {
+      signal(from, { type: "hangup", call_id: sig.call_id, reason: "kicked" });  // (removed from it)
+      return;
+    }
     const peer = app().peerByHash?.(from);
     Object.assign(call, {
       id: sig.call_id, peer: from, peerName: peer?.name || from.slice(0, 8),
       video: !!sig.video, role: "callee", state: "incoming", pendingOffer: sig.sdp,
     });
+    // A group call: who's in it already (you connect to them once you answer).
+    const group = sig.group && typeof sig.group === "object" ? sig.group : null;
+    call.host = group && /^[0-9a-f]{32}$/.test(String(group.host)) ? String(group.host) : from;
+    call.group = group ? {
+      members: (Array.isArray(group.members) ? group.members : []).slice(0, MAX_PEOPLE)
+        .filter((m) => m && /^[0-9a-f]{32}$/.test(String(m.hash)) && String(m.hash) !== me()),
+    } : null;
+    call.roster = new Map((call.group?.members || []).map((m) => [String(m.hash), String(m.name || "").slice(0, 64)]));
     const key = `${from}:${sig.call_id}`;
     call.pendingIce.push(...(earlyIce.get(key) || []));
     earlyIce.delete(key);
     showOverlay("incoming");
-    setStatus(call.video ? "Incoming video call" : "Incoming voice call");
+    const others = call.group?.members?.length || 0;
+    setStatus(others
+      ? `Group call · with ${call.group.members.slice(0, 3).map((m) => m.name || nameOf(m.hash)).join(", ")}${others > 3 ? ` and ${others - 3} more` : ""}`
+      : call.video ? "Incoming video call" : "Incoming voice call");
     if (window.AirgapAndroid) {
       callScreen(true);  // the phone rings by itself (call notification)
     } else {
@@ -1060,6 +1143,7 @@
       await localDescription(call.pc, await call.pc.createAnswer());
       if (narrow) await limitAudioBitrate(call.pc);
       await signal(call.peer, { type: "answer", call_id: call.id, sdp: call.pc.localDescription.sdp });
+      if (call.group) joinGroup();
     } catch (err) {
       app().toast?.(err?.message || "Could not answer (microphone/camera permission?)", "error");
       hangup("no_media");
@@ -1072,6 +1156,7 @@
   }
 
   function hangup(reason = "hangup") {
+    if (call.id) leaveGroup(reason);
     if (call.peer && call.id) signal(call.peer, { type: "hangup", call_id: call.id, reason });
     reset();
   }
@@ -1080,6 +1165,7 @@
     const from = evt?.hash_id;
     const sig = evt?.signal || {};
     if (!from || typeof sig !== "object") return;
+    if (await onGroupSignal(from, sig)) return;
     if (sig.type === "offer") {
       onOffer(from, sig);
       return;
@@ -1137,6 +1223,12 @@
           app().toast?.(`${call.peerName}'s device couldn't open its microphone — the call was`
             + " ended there. Check the camera/microphone permissions on that device.", "error");
         }
+        if (legs.size && inCall()) {
+          call.roster?.delete(from);
+          promoteOrEnd(`${call.peerName} left the call`);
+          if (isHost()) sendRoster();
+          break;
+        }
         reset();
         break;
       default:
@@ -1161,6 +1253,415 @@
     // Not only once "active": older WebViews never report connectionState.
     if (inCall()) routeAudio(true);
     updateButtons();
+  }
+
+  /* ── Group calls ──
+   * More than two people: everyone connects to everyone. The call's main
+   * connection (call.pc, the person shown big) is joined by a "leg" per extra
+   * person, each its own RTCPeerConnection sharing this device's microphone,
+   * camera or screen. Whoever started the call (the host) adds people (their
+   * phone rings with the list of who's in it; once they answer, they connect
+   * to each of the others) and can remove someone for a while. Only contacts
+   * who verified each other can connect, as for any call. */
+  const MAX_PEOPLE = 6;  // you included
+  const legs = new Map();  // contact hash -> { peer, name, pc, remote, state }
+  const kickedFrom = new Map();  // call id -> until (ms; -1: until that call ends)
+  const KICK_CHOICES = [[60_000, "1 minute"], [300_000, "5 minutes"], [900_000, "15 minutes"],
+    [-1, "Until the call ends"]];
+
+  const me = () => app().myHash?.() || "";
+  const isHost = () => !!call.host && call.host === me();
+  const nameOf = (hash) => app().peerByHash?.(hash)?.name
+    || call.roster?.get(hash) || String(hash || "").slice(0, 8);
+  /** Who's in the call besides you: hash -> name. */
+  function people() {
+    const out = new Map();
+    if (call.peer) out.set(call.peer, call.peerName || nameOf(call.peer));
+    for (const [h, l] of legs) out.set(h, l.name);
+    for (const [h, n] of call.roster || []) if (h !== me() && !out.has(h)) out.set(h, n);
+    return out;
+  }
+  function kickedUntil(hash) {
+    const until = call.kicked?.[hash];
+    if (until === undefined) return 0;
+    if (until !== -1 && until < Date.now()) {
+      delete call.kicked[hash];
+      return 0;
+    }
+    return until;
+  }
+
+  function allPcs() {
+    return [call.pc, ...[...legs.values()].map((l) => l.pc)].filter(Boolean);
+  }
+
+  /** The video sender of any of the call's connections. */
+  function videoSenderOf(pc) {
+    const viaTrack = pc.getSenders().find((s) => s.track?.kind === "video");
+    if (viaTrack) return viaTrack;
+    return pc.getTransceivers?.().find((t) => t.receiver?.track?.kind === "video" && !t.stopped)?.sender
+      || null;
+  }
+
+  /** This device's microphone/camera/screen into a new leg, with a voice and
+   *  a video slot both ways even if this device has no microphone or camera. */
+  function addLocalTo(pc, answering) {
+    call.local?.getTracks().forEach((t) => pc.addTrack(t, call.local));
+    const trs = pc.getTransceivers?.() || [];
+    for (const kind of ["audio", "video"]) {
+      const mine = trs.filter((t) => t.receiver?.track?.kind === kind);
+      if (!mine.length && !answering) {
+        try { pc.addTransceiver(kind, { direction: "sendrecv" }); } catch (_) { /* old WebView */ }
+      }
+      for (const t of mine) {
+        if (t.direction === "recvonly" || t.direction === "inactive") {
+          try { t.direction = "sendrecv"; } catch (_) { /* old WebView */ }
+        }
+      }
+    }
+  }
+
+  async function newLeg(peer, name) {
+    const { rtc } = splitIceConfig(await iceConfig(peer));
+    const pc = new RTCPeerConnection({ ...rtc, bundlePolicy: "max-bundle" });
+    const leg = { peer, name: name || nameOf(peer), pc, remote: new MediaStream(), state: "connecting" };
+    legs.set(peer, leg);
+    pc.onicecandidate = (ev) => {
+      if (ev.candidate && legs.get(peer) === leg) {
+        signal(peer, { type: "ice", call_id: call.id, leg: true, candidate: ev.candidate.toJSON() });
+      }
+    };
+    pc.ontrack = (ev) => {
+      if (!leg.remote.getTracks().includes(ev.track)) leg.remote.addTrack(ev.track);
+      ev.track.onunmute = () => renderTiles();
+      renderTiles();
+    };
+    pc.onconnectionstatechange = () => {
+      if (legs.get(peer) !== leg) return;
+      leg.state = pc.connectionState;
+      if (pc.connectionState === "failed") dropLeg(peer, `Lost the connection to ${leg.name}`);
+      renderTiles();
+      renderPeople();
+    };
+    renderTiles();
+    renderPeople();
+    return leg;
+  }
+
+  function dropLeg(peer, note = "") {
+    const leg = legs.get(peer);
+    if (!leg) return;
+    legs.delete(peer);
+    try { leg.pc.close(); } catch (_) { /* gone */ }
+    if (note) app().toast?.(note);
+    renderTiles();
+    renderPeople();
+  }
+
+  async function flushLegIce(leg) {
+    const key = `${leg.peer}:${call.id}`;
+    for (const c of earlyIce.get(key) || []) {
+      try { await leg.pc.addIceCandidate(c); } catch (_) { /* stale */ }
+    }
+    earlyIce.delete(key);
+  }
+
+  /** Connect to someone already in the call (after you joined it). */
+  async function joinLeg(peer, name) {
+    if (legs.has(peer) || peer === call.peer || peer === me() || kickedUntil(peer)) return;
+    try {
+      const leg = await newLeg(peer, name);
+      addLocalTo(leg.pc, false);
+      await leg.pc.setLocalDescription(await leg.pc.createOffer());
+      const ok = await signal(peer, {
+        type: "offer", call_id: call.id, leg: true, video: true, sdp: leg.pc.localDescription.sdp,
+      });
+      if (!ok) dropLeg(peer, `Couldn't reach ${leg.name} (not your contact, or offline)`);
+    } catch (_) {
+      dropLeg(peer);
+    }
+  }
+
+  /** Someone who joined the call connects to you. */
+  async function acceptLeg(from, sig) {
+    if (!inCall() || sig.call_id !== call.id || kickedUntil(from)
+        || people().size + 1 > MAX_PEOPLE || legs.has(from) || from === call.peer) {
+      if (!legs.has(from) && from !== call.peer) {
+        signal(from, { type: "hangup", call_id: sig.call_id, leg: true, reason: "busy" });
+      }
+      return;
+    }
+    try {
+      const leg = await newLeg(from, nameOf(from));
+      await leg.pc.setRemoteDescription({ type: "offer", sdp: sig.sdp });
+      addLocalTo(leg.pc, true);
+      await flushLegIce(leg);
+      await leg.pc.setLocalDescription(await leg.pc.createAnswer());
+      await signal(from, { type: "answer", call_id: call.id, leg: true, sdp: leg.pc.localDescription.sdp });
+      if (call.sharing) await tuneVideoSender(videoSenderOf(leg.pc), true);
+      app().toast?.(`${leg.name} joined the call`);
+    } catch (_) {
+      dropLeg(from);
+    }
+  }
+
+  /** Host: ring a contact into the call. */
+  async function invite(peer) {
+    if (!isHost() || !inCall() || legs.has(peer) || peer === call.peer || kickedUntil(peer)) return;
+    if (people().size + 1 >= MAX_PEOPLE) {
+      app().toast?.(`A call can have up to ${MAX_PEOPLE} people`, "error");
+      return;
+    }
+    const name = nameOf(peer);
+    try {
+      const leg = await newLeg(peer, name);
+      leg.state = "ringing";
+      addLocalTo(leg.pc, false);
+      await leg.pc.setLocalDescription(await leg.pc.createOffer());
+      const members = [...people()].filter(([h]) => h !== peer).map(([hash, n]) => ({ hash, name: n }));
+      const ok = await signal(peer, {
+        type: "offer", call_id: call.id, video: true, sdp: leg.pc.localDescription.sdp,
+        group: { host: me(), members },
+      });
+      if (!ok) {
+        dropLeg(peer, `${name} isn't reachable right now`);
+        return;
+      }
+      app().toast?.(`Calling ${name}…`);
+      leg.ringTimer = setTimeout(() => {
+        if (legs.get(peer) === leg && leg.state === "ringing") {
+          signal(peer, { type: "hangup", call_id: call.id, reason: "timeout" });
+          dropLeg(peer, `${name} didn't answer`);
+        }
+      }, RING_TIMEOUT_MS);
+    } catch (_) {
+      dropLeg(peer);
+    }
+    renderPeople();
+  }
+
+  /** Host: tell everyone who's in the call and who was removed. */
+  function sendRoster() {
+    if (!isHost()) return;
+    const members = [[me(), "host"], ...people()].map(([hash, name]) => ({
+      hash, name: hash === me() ? (app().getSettings?.()?.display_name || "Host") : name,
+    }));
+    for (const h of people().keys()) {
+      signal(h, { type: "roster", call_id: call.id, host: me(), members, kicked: call.kicked || {} });
+    }
+  }
+
+  /** Host: remove someone from the call for a while (-1: until it ends). */
+  async function kick(peer, ms) {
+    if (!isHost()) return;
+    const name = nameOf(peer);
+    call.kicked = call.kicked || {};
+    call.kicked[peer] = ms === -1 ? -1 : Date.now() + ms;
+    signal(peer, { type: "kick", call_id: call.id, until: call.kicked[peer], ms });
+    if (legs.has(peer)) dropLeg(peer);
+    else if (peer === call.peer) promoteOrEnd(`${name} was removed`);
+    call.roster?.delete(peer);
+    sendRoster();
+    app().toast?.(`${name} removed from the call${ms === -1 ? "" : ` for ${KICK_CHOICES.find((c) => c[0] === ms)?.[1] || "a while"}`}`);
+    renderPeople();
+  }
+
+  /** The person shown big left: show someone else big, or end the call. */
+  function promoteOrEnd(note) {
+    const next = legs.values().next().value;
+    if (!next) {
+      if (note) app().toast?.(note);
+      reset();
+      return;
+    }
+    legs.delete(next.peer);
+    try { call.pc?.close(); } catch (_) { /* gone */ }
+    call.pc = next.pc;
+    call.peer = next.peer;
+    call.peerName = next.name;
+    call.remote = next.remote;
+    wirePrimary(call.pc);
+    const rv = $("#call-remote-video");
+    const ra = $("#call-remote-audio");
+    if (rv) { rv.srcObject = call.remote; rv.play?.().catch(() => {}); }
+    if (ra) { ra.srcObject = call.remote; ra.play?.().catch(() => {}); }
+    $("#call-peer-name").textContent = call.peerName;
+    if (note) app().toast?.(note);
+    renderTiles();
+    renderPeople();
+  }
+
+  /** Signals that belong to the group part of a call. True if handled. */
+  async function onGroupSignal(from, sig) {
+    if (sig.type === "offer" && sig.leg) {
+      await acceptLeg(from, sig);
+      return true;
+    }
+    if (!call.id || sig.call_id !== call.id) {
+      if (sig.type === "ice" && sig.leg && sig.candidate && sig.call_id) stashEarlyIce(from, sig);
+      return false;
+    }
+    if (sig.type === "roster") {
+      if (from !== call.host) return true;
+      call.roster = new Map((sig.members || []).filter((m) => m?.hash)
+        .map((m) => [String(m.hash), String(m.name || "").slice(0, 64)]));
+      call.kicked = sig.kicked && typeof sig.kicked === "object" ? { ...sig.kicked } : {};
+      for (const h of [...legs.keys()]) if (kickedUntil(h)) dropLeg(h);
+      renderPeople();
+      return true;
+    }
+    if (sig.type === "kick") {
+      if (from !== call.host) return true;
+      const until = Number(sig.until) || -1;
+      kickedFrom.set(call.id, until);
+      const ms = Number(sig.ms) || 0;
+      const how = until === -1 ? "" : ` for ${KICK_CHOICES.find((c) => c[0] === ms)?.[1] || "a while"}`;
+      for (const h of legs.keys()) signal(h, { type: "hangup", call_id: call.id, reason: "kicked" });
+      app().toast?.(`${nameOf(from)} removed you from the call${how}`, "error");
+      reset();
+      return true;
+    }
+    const leg = legs.get(from);
+    if (!leg) return false;
+    switch (sig.type) {
+      case "answer":
+        clearTimeout(leg.ringTimer);
+        leg.state = "connecting";
+        try { await leg.pc.setRemoteDescription({ type: "answer", sdp: sig.sdp }); } catch (_) { return true; }
+        await flushLegIce(leg);
+        if (call.sharing) await tuneVideoSender(videoSenderOf(leg.pc), true);
+        if (isHost()) {
+          call.roster = call.roster || new Map();
+          call.roster.set(from, leg.name);
+          sendRoster();
+        }
+        break;
+      case "ice":
+        if (sig.candidate) {
+          if (leg.pc.remoteDescription) {
+            try { await leg.pc.addIceCandidate(sig.candidate); } catch (_) { /* stale */ }
+          } else {
+            stashEarlyIce(from, sig);
+          }
+        }
+        break;
+      case "busy":
+        dropLeg(from, `${leg.name} is on another call`);
+        break;
+      case "hangup":
+        call.roster?.delete(from);
+        dropLeg(from, sig.reason === "declined" ? `${leg.name} declined`
+          : sig.reason === "busy" ? "" : `${leg.name} left the call`);
+        if (isHost()) sendRoster();
+        break;
+      default:
+        break;
+    }
+    return true;
+  }
+
+  /** Just joined a group call: connect to everyone already in it. */
+  function joinGroup() {
+    for (const m of call.group?.members || []) {
+      const hash = String(m?.hash || "");
+      if (/^[0-9a-f]{32}$/.test(hash)) joinLeg(hash, String(m.name || "").slice(0, 64));
+    }
+  }
+
+  function leaveGroup(reason) {
+    for (const [h, leg] of legs) {
+      signal(h, { type: "hangup", call_id: call.id, reason });
+      try { leg.pc.close(); } catch (_) { /* gone */ }
+    }
+    legs.clear();
+    renderTiles();
+  }
+
+  /* The other people (besides the one shown big): a small tile each. */
+  function renderTiles() {
+    const box = $("#call-tiles");
+    if (!box) return;
+    const want = new Set(legs.keys());
+    for (const el of [...box.children]) if (!want.has(el.dataset.peer)) el.remove();
+    for (const leg of legs.values()) {
+      let el = box.querySelector(`[data-peer="${leg.peer}"]`);
+      if (!el) {
+        el = document.createElement("div");
+        el.className = "call-tile";
+        el.dataset.peer = leg.peer;
+        el.innerHTML = '<video autoplay playsinline muted></video><audio autoplay></audio>'
+          + '<span class="call-tile-name"></span>';
+        box.appendChild(el);
+      }
+      const v = el.querySelector("video");
+      const a = el.querySelector("audio");
+      if (v.srcObject !== leg.remote) v.srcObject = leg.remote;
+      if (a.srcObject !== leg.remote) a.srcObject = leg.remote;
+      v.play?.().catch(() => {});
+      a.play?.().catch(() => {});
+      const live = leg.remote.getVideoTracks().some((t) => !t.muted && t.readyState === "live");
+      el.classList.toggle("has-video", live);
+      el.querySelector(".call-tile-name").textContent = leg.state === "ringing"
+        ? `${leg.name} · ringing…` : leg.state === "connected" ? leg.name : `${leg.name} · connecting…`;
+    }
+    box.classList.toggle("hidden", !legs.size);
+    const count = $("#call-people-count");
+    if (count) count.textContent = String(people().size + 1);
+  }
+
+  /* The People panel (top left, next to Chat): who's in the call; the host
+     adds contacts and removes people for a while. */
+  function renderPeople() {
+    renderTilesCountOnly();
+    const panel = $("#call-people");
+    if (!panel || panel.classList.contains("hidden")) return;
+    const host = isHost();
+    const rows = [`<li class="call-person you"><span>You${host ? " · started the call" : ""}</span></li>`];
+    for (const [hash, name] of people()) {
+      const leg = legs.get(hash);
+      const status = hash === call.peer ? "connected"
+        : leg ? (leg.state === "ringing" ? "ringing…" : leg.state === "connected" ? "connected" : "connecting…")
+          : "not connected to you (not your contact?)";
+      const tag = hash === call.host ? " · started the call" : "";
+      rows.push(`<li class="call-person"><span>${esc(name)}<small>${esc(status + tag)}</small></span>
+        ${host ? `<button type="button" class="call-person-remove" data-kick-open="${hash}">Remove</button>` : ""}
+        ${host && ui.kickOpen === hash ? `<div class="call-kick-choices">${KICK_CHOICES.map(([ms, label]) =>
+          `<button type="button" data-kick="${hash}" data-ms="${ms}">${label}</button>`).join("")}</div>` : ""}
+      </li>`);
+    }
+    let add = "";
+    if (host) {
+      const inCallNow = new Set([...people().keys(), me()]);
+      const can = (app().callableContacts?.() || []).filter((c) => !inCallNow.has(c.hash));
+      add = `<h4>Add people</h4>${can.length ? `<ul class="call-add-list">${can.map((c) => {
+        const until = kickedUntil(c.hash);
+        const note = until ? (until === -1 ? "removed for this call" : `removed · back in ${Math.ceil((until - Date.now()) / 60000)} min`)
+          : c.online ? "online" : "offline";
+        return `<li><span>${esc(c.name)}<small>${esc(note)}</small></span>
+          <button type="button" data-invite="${c.hash}" ${until ? "disabled" : ""}>Add</button></li>`;
+      }).join("")}</ul>` : '<p class="call-people-hint">Everyone you\'ve verified is in the call already.</p>'}
+        <p class="call-people-hint">Everyone in a call connects to everyone: people who aren't each other's verified contacts won't see or hear each other.</p>`;
+    } else {
+      add = '<p class="call-people-hint">Only the person who started the call can add or remove people.</p>';
+    }
+    panel.querySelector(".call-people-body").innerHTML = `<ul class="call-people-list">${rows.join("")}</ul>${add}`;
+  }
+  const ui = { kickOpen: null };
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[c]);
+  function renderTilesCountOnly() {
+    const count = $("#call-people-count");
+    if (count) count.textContent = String(people().size + 1);
+  }
+
+  function togglePeople(open) {
+    const panel = $("#call-people");
+    if (!panel) return;
+    const show = open ?? panel.classList.contains("hidden");
+    panel.classList.toggle("hidden", !show);
+    ui.kickOpen = null;
+    renderPeople();
   }
 
   window.airgapOnCallSignal = onSignal;
@@ -1188,6 +1689,35 @@
       if (s) startCall(s.hash, s.name, true, { screen: true });
     });
     $("#call-share-screen")?.addEventListener("click", toggleScreen);
+    // Your own picture (top right; grey with no camera): click it to share a
+    // screen or a window instead, and again to go back.
+    $("#call-local-video")?.addEventListener("click", (e) => {
+      if (isMini() || !canShareScreen() || call.narrow || !inCall()) return;
+      e.stopPropagation();
+      toggleScreen();
+    });
+    $("#call-remote-video")?.addEventListener("leavepictureinpicture", () => {
+      if (!pipActive) return;  // (closed by us)
+      pipActive = false;
+      if (call.state !== "idle") {
+        expand();  // ("back to Airgap" in the floating window)
+        window.focus?.();
+      }
+    });
+    $("#call-people-btn")?.addEventListener("click", (e) => { e.stopPropagation(); togglePeople(); });
+    $("#call-people")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const b = e.target.closest("button");
+      if (!b) return;
+      if (b.dataset.invite) invite(b.dataset.invite);
+      else if (b.dataset.kickOpen) {
+        ui.kickOpen = ui.kickOpen === b.dataset.kickOpen ? null : b.dataset.kickOpen;
+        renderPeople();
+      } else if (b.dataset.kick) {
+        ui.kickOpen = null;
+        kick(b.dataset.kick, Number(b.dataset.ms));
+      } else if (b.classList.contains("call-people-close")) togglePeople(false);
+    });
     $("#btn-call-screen")?.classList.toggle("hidden", !canShareScreen());
     $("#call-accept-audio")?.addEventListener("click", () => accept(false));
     $("#call-accept-video")?.addEventListener("click", () => accept(true));

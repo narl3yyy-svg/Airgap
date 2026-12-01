@@ -1,5 +1,30 @@
 # Airgap Release Notes
 
+## v0.18.6 (2026-11-30)
+
+### Group calls
+- **Add people to a call:** *People* (next to *Chat*, top left in a call)
+  lists who's in it. Whoever started the call can **Add** verified contacts
+  (up to 6 people): their phone rings with who's in the call already, and
+  once they answer they connect to everyone. Each extra person shows as a
+  small tile.
+- **Remove someone for a while:** the person who started the call can
+  remove anyone, for 1, 5 or 15 minutes or until the call ends. They're
+  told, and can't be added back (or rejoin) until then.
+- Everyone connects to everyone, so people in a call who aren't each other's
+  verified contacts won't see or hear each other.
+
+### Desktop: the call floats outside Airgap
+- Going back to the chat during a video call (or screen share) opens a
+  floating picture-in-picture window: drag it anywhere on the screen,
+  resize it, hang up or mute from it. Its *back* button returns to the full
+  call in Airgap.
+
+### Share a screen from your own picture
+- Click your own picture in a call (top right; grey when this computer has
+  no camera) to share a screen or a window instead; click it again to go
+  back.
+
 ## v0.18.5 (2026-11-30)
 
 ### Calls and screen sharing without a microphone or camera

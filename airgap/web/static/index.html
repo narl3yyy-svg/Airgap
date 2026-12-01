@@ -750,7 +750,13 @@
 <div class="call-overlay hidden" id="call-overlay" role="dialog" aria-label="Call">
 <video id="call-remote-video" class="call-remote-video" autoplay playsinline muted></video>
 <audio id="call-remote-audio" autoplay></audio>
-<video id="call-local-video" class="call-local-video" autoplay playsinline muted></video>
+<video id="call-local-video" class="call-local-video" autoplay playsinline muted title="Click to share a screen or window instead (click again for the camera)"></video>
+<div class="call-tiles hidden" id="call-tiles" aria-label="Others in the call"></div>
+<button type="button" class="call-people-btn" id="call-people-btn" aria-label="People in the call" title="People: add or remove"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5"/><path d="M17 11v6M14 14h6"/></svg><span id="call-people-count">2</span></button>
+<div class="call-people hidden" id="call-people" role="dialog" aria-label="People in the call">
+<div class="call-people-head"><strong>People</strong><button type="button" class="call-people-close" aria-label="Close">×</button></div>
+<div class="call-people-body"></div>
+</div>
 <button type="button" class="call-minimize hidden" id="call-minimize" aria-label="Back to chat (the call goes on)" title="Back to chat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg><span>Chat</span></button>
 <div class="call-latency hidden" id="call-latency" title="Round trip of the call's sound and picture between the two devices"></div>
 <button type="button" class="call-mini-hangup" id="call-mini-hangup" aria-label="Hang up" title="Hang up"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1a1 1 0 0 1-.56.9 11.5 11.5 0 0 0-2.66 1.85 1 1 0 0 1-1.41 0L.29 13.08a1 1 0 0 1 0-1.41A16.9 16.9 0 0 1 12 7c4.57 0 8.71 1.8 11.71 4.67a1 1 0 0 1 0 1.41l-2.48 2.49a1 1 0 0 1-1.41 0 11.3 11.3 0 0 0-2.67-1.85 1 1 0 0 1-.56-.9v-3.1A15 15 0 0 0 12 9z"/></svg></button>

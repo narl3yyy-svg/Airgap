@@ -61,3 +61,20 @@ async def test_decline_from_notification_tells_caller(tmp_path: Path) -> None:
     sent = n.backend.send_call_signal.await_args.args
     assert sent[0] == PEER and sent[1]["type"] == "hangup" and sent[1]["call_id"] == "c1"
     assert n.pending_call_events() == []
+
+
+def test_someone_joining_a_group_call_does_not_ring(tmp_path: Path) -> None:
+    """In a group call, each newcomer connects to everyone already in it: that
+    offer ("leg") must not ring the phone or replace a call that's ringing."""
+    n = node(tmp_path)
+    with patch("airgap.utils.android_notify.ring_android_call") as ring:
+        leg = {"type": "offer", "call_id": "g1", "leg": True, "sdp": "x"}
+        n.track_call_signal(PEER, leg, event=ev(leg))
+        ring.assert_not_called()
+    assert n.pending_call is None
+    # An invitation into a group call (no "leg") rings like any call.
+    with patch("airgap.utils.android_notify.ring_android_call") as ring:
+        invite = {"type": "offer", "call_id": "g1", "sdp": "x",
+                  "group": {"host": PEER, "members": [{"hash": "b" * 32, "name": "B"}]}}
+        n.track_call_signal(PEER, invite, event=ev(invite))
+        ring.assert_called_once()
