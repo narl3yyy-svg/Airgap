@@ -313,3 +313,37 @@ def test_folder_entries_from_a_contact_are_checked() -> None:
     # (a file still needs its hash; "dir" must be exactly true)
     assert _clean_entry({"vv": vv}) is None
     assert _clean_entry({"vv": vv, "dir": "yes"}) is None
+
+
+async def test_a_version_we_already_have_is_not_fetched_again(tmp_path: Path) -> None:
+    """Their list can come twice while a file downloads (a sync round and a
+    reconnect at once): the second copy in the queue must not fetch that
+    version again (it showed as "changed" right after "added")."""
+    from airgap.core.messaging.sync import SyncFolder
+
+    node = make_node(tmp_path, "alice")
+    peer = "b" * 32
+    root = tmp_path / "F"
+    root.mkdir()
+    (root / "a.txt").write_text("x")
+    sid = "1" * 16
+    node._syncs[sid] = SyncFolder(id=sid, peer=peer, name="F", root=str(root), state="active",
+                                  owner=peer)
+    entry = {"sha": "c" * 64, "size": 1, "mtime": 1, "vv": {peer: 1}, "del": False,
+             "by": peer, "who": "Bob", "at": 1}
+    node._index(sid)["a.txt"] = dict(entry)
+    node._sync_queue[sid] = {"a.txt": dict(entry)}
+    asked: list[dict[str, object]] = []
+
+    async def record(_peer: str, data: dict[str, object]) -> bool:
+        asked.append(data)
+        return True
+
+    node._peer_ready = lambda _p: True  # type: ignore[method-assign]
+    node._send_sync = record  # type: ignore[method-assign]
+    await node._request_files(node._syncs[sid])
+    assert asked == []  # (same version: not asked for)
+
+    node._sync_queue[sid] = {"a.txt": {**entry, "vv": {peer: 2}, "sha": "d" * 64}}
+    await node._request_files(node._syncs[sid])
+    assert [a["op"] for a in asked] == ["get"]  # (a newer one is)

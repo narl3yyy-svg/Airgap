@@ -906,12 +906,18 @@ class SyncMixin:
             if now - asked > GET_TIMEOUT:
                 wanted.pop(rel)  # never started: ask again
         queue = self._sync_queue.get(sync.id, {})
+        index = self._index(sync.id)
         for rel in list(queue):
             if len(wanted) >= MAX_GETS:
                 break
             if rel in wanted:
                 continue
             entry = queue.pop(rel)
+            ours = index.get(rel)
+            if ours and _vv_cmp(entry["vv"], ours["vv"]) in (0, -1):
+                # Queued again while it was downloading (their list came
+                # twice): we have this version already, don't fetch it again.
+                continue
             wanted[rel] = (entry["sha"], now)
             self._sync_incoming[(sync.id, rel)] = entry
             await self._send_sync(sync.peer, {"op": "get", "id": sync.id, "path": rel,
