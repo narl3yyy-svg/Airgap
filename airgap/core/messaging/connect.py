@@ -18,6 +18,8 @@ from airgap.core.messaging.tor import ONION_VIRTUAL_PORT
 from airgap.core.protocol import pq
 from airgap.core.protocol.crypto import (
     HANDSHAKE_MAX_SKEW,
+    REKEY_AFTER_BYTES,
+    REKEY_AFTER_SECONDS,
     KeyExchange,
     SessionKeys,
     handshake_signed_bytes,
@@ -59,6 +61,8 @@ def _unb64(value: object, size: int) -> bytes:
 PENDING_HANDSHAKE_TTL = 15.0
 HANDSHAKES_PER_MINUTE = 12  # per connection (a radio retries a few times; floods are refused)
 STRANGER_HANDSHAKES_PER_MINUTE = 20  # from non-contacts, all connections together
+REKEY_RETRY = 300.0  # seconds before a re-key that got no answer is tried again
+
 DIAL_HOLD = 300.0  # an address that times out or is blocked here rests this long
 SERIAL_HANDSHAKE_TTL = 180.0
 # Over Tor a handshake (~9 KiB each way) takes several circuit round trips; a
@@ -76,6 +80,7 @@ class ConnectMixin:
     _pending_handshakes: dict[str, KeyExchange]
 
     def _init_connect(self: MessagingBackend) -> None:
+        self._rekey_tried: dict[str, float] = {}
         self._pending_handshakes = {}
         # Our last few handshake tries per contact: on a slow radio, the
         # answer to an earlier try can arrive after we tried again.
@@ -653,6 +658,32 @@ class ConnectMixin:
                 k: v for k, v in self._handshake_times.items() if v and now - v[-1] < 60.0
             }
         return True
+
+    async def maintain_session_keys(self: MessagingBackend) -> None:
+        """Replace a session's keys after an hour or 64 GiB (whichever comes
+        first) with a new hybrid handshake on the same connection: a phone
+        connected for days doesn't keep one key the whole time. One side
+        starts it (the tie-break), so both don't at once; a try that got no
+        answer is repeated after REKEY_RETRY. Files, calls and messages carry
+        on through it (the previous receive key stays valid for a moment)."""
+        now = time.monotonic()
+        for link in list(self._links.values()):
+            if not link.handshake_complete or not link.crypto.rekey_due():
+                continue
+            hash_id = link.hash_id
+            overdue = (link.crypto.age >= 2 * REKEY_AFTER_SECONDS
+                       or link.crypto.volume >= 2 * REKEY_AFTER_BYTES)
+            if not self._wins_tie_break(hash_id, link.transport) and not overdue:
+                continue  # (the other side starts it; if it doesn't, we do later)
+            if now - self._rekey_tried.get(hash_id, -REKEY_RETRY) < REKEY_RETRY:
+                continue
+            self._rekey_tried[hash_id] = now
+            log.info("Re-keying the session with %s (%.0f min, %d MB)", hash_id[:8],
+                     link.crypto.age / 60, link.crypto.volume // (1024 * 1024))
+            try:
+                await self._initiate_handshake(hash_id)
+            except Exception as exc:  # noqa: BLE001 - the next tick tries again
+                log.debug("Re-key with %s failed: %s", hash_id[:8], exc)
 
     def _wins_tie_break(self: MessagingBackend, remote_hash: str, transport: str) -> bool:
         """Deterministic choice when both peers dial each other at the same time."""

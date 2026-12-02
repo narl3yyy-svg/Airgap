@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
@@ -218,6 +219,35 @@ class ReplayError(ValueError):
 
 
 REPLAY_WINDOW = 4096
+# Keys are replaced after this long or this much data, whichever comes first
+# (a new hybrid handshake on the same connection: see ping.py).
+REKEY_AFTER_SECONDS = 3600.0
+REKEY_AFTER_BYTES = 64 * 1024**3
+# After a re-key, messages the other side sealed just before it are still
+# accepted under the previous key for this long (nothing is ever *sealed* with
+# an old key, so no nonce is reused).
+PREVIOUS_KEY_GRACE = 30.0
+
+
+class _Receiver:
+    """One receive key with its replay window."""
+
+    def __init__(self, key: bytes) -> None:
+        self.aes = AESGCM(key)
+        self.highest = -1
+        self.seen: set[int] = set()
+
+    def replayed(self, counter: int) -> bool:
+        return counter <= self.highest - REPLAY_WINDOW or counter in self.seen
+
+    def accept(self, counter: int) -> None:
+        # Only after authentication succeeded.
+        self.seen.add(counter)
+        if counter > self.highest:
+            self.highest = counter
+            floor = counter - REPLAY_WINDOW
+            if len(self.seen) > REPLAY_WINDOW * 2:
+                self.seen = {c for c in self.seen if c > floor}
 
 
 class CryptoBox:
@@ -226,13 +256,20 @@ class CryptoBox:
     Nonce layout: 4 zero bytes + 64-bit big-endian message counter. The
     receiver keeps a sliding window so out-of-order delivery (concurrent file
     chunk processing) is accepted while duplicates and stale packets are not.
+
+    ``age`` and ``volume`` say when the keys should be replaced
+    (:meth:`rekey_due`); after a re-key the previous receive key stays usable
+    for :data:`PREVIOUS_KEY_GRACE` seconds, so nothing in flight is lost.
     """
 
     def __init__(self, keys: SessionKeys | None = None) -> None:
         self._keys: SessionKeys | None = None
         self._send_counter = 0
-        self._recv_highest = -1
-        self._recv_seen: set[int] = set()
+        self._recv: _Receiver | None = None
+        self._previous: _Receiver | None = None
+        self._previous_until = 0.0
+        self.keyed_at = 0.0  # (time.monotonic() of the current keys)
+        self.volume = 0  # bytes sealed and opened under the current keys
         self.epoch = 0  # bumped on every re-key: data sealed before it is lost
         if keys:
             self.set_keys(keys)
@@ -241,6 +278,15 @@ class CryptoBox:
     def ready(self) -> bool:
         return self._keys is not None
 
+    @property
+    def age(self) -> float:
+        return time.monotonic() - self.keyed_at if self._keys else 0.0
+
+    def rekey_due(self) -> bool:
+        return bool(self._keys) and (
+            self.age >= REKEY_AFTER_SECONDS or self.volume >= REKEY_AFTER_BYTES
+        )
+
     def set_keys(self, keys: SessionKeys) -> None:
         if self._keys is not None and (keys.send_key, keys.recv_key) == (
             self._keys.send_key, self._keys.recv_key
@@ -248,13 +294,20 @@ class CryptoBox:
             # The same keys again (a repeated handshake answer): starting the
             # counter over would reuse nonces under one AES-GCM key. Keep it.
             return
+        if self._recv is not None:
+            self._previous = self._recv
+            self._previous_until = time.monotonic() + PREVIOUS_KEY_GRACE
         self._keys = keys
         self._send_aes = AESGCM(keys.send_key)
-        self._recv_aes = AESGCM(keys.recv_key)
+        self._recv = _Receiver(keys.recv_key)
         self.epoch += 1
         self._send_counter = 0
-        self._recv_highest = -1
-        self._recv_seen = set()
+        self.keyed_at = time.monotonic()
+        self.volume = 0
+
+    def count(self, nbytes: int) -> None:
+        """Data sealed outside :meth:`encrypt` (bulk file chunks)."""
+        self.volume += nbytes
 
     def reserve(self) -> tuple[bytes, AESGCM]:
         """Take the next nonce together with the key it belongs to.
@@ -272,10 +325,11 @@ class CryptoBox:
 
     def encrypt(self, plaintext: bytes, aad: bytes = b"") -> bytes:
         nonce, aes = self.reserve()
+        self.volume += len(plaintext)
         return nonce + aes.encrypt(nonce, plaintext, aad)
 
     def decrypt(self, ciphertext: bytes, aad: bytes = b"") -> bytes:
-        if not self._keys:
+        if not self._keys or self._recv is None:
             raise RuntimeError("session keys not established")
         if len(ciphertext) < NONCE_SIZE + 16:
             raise ValueError("ciphertext too short")
@@ -283,17 +337,29 @@ class CryptoBox:
         if nonce[:4] != b"\x00\x00\x00\x00":
             raise ValueError("invalid nonce")
         counter = struct.unpack(">Q", nonce[4:])[0]
-        if counter <= self._recv_highest - REPLAY_WINDOW or counter in self._recv_seen:
+        receivers = [self._recv]
+        if self._previous is not None:
+            if time.monotonic() < self._previous_until:
+                receivers.append(self._previous)
+            else:
+                self._previous = None  # (grace over: the old key is gone)
+        replayed = False
+        failed: Exception | None = None
+        for receiver in receivers:
+            if receiver.replayed(counter):
+                replayed = True
+                continue
+            try:
+                plaintext = receiver.aes.decrypt(nonce, ciphertext[NONCE_SIZE:], aad)
+            except InvalidTag as exc:
+                failed = exc
+                continue
+            receiver.accept(counter)
+            self.volume += len(plaintext)
+            return plaintext
+        if replayed or failed is None:
             raise ReplayError("replayed or stale message")
-        plaintext = self._recv_aes.decrypt(nonce, ciphertext[NONCE_SIZE:], aad)
-        # Only record the counter after authentication succeeds.
-        self._recv_seen.add(counter)
-        if counter > self._recv_highest:
-            self._recv_highest = counter
-            floor = counter - REPLAY_WINDOW
-            if len(self._recv_seen) > REPLAY_WINDOW * 2:
-                self._recv_seen = {c for c in self._recv_seen if c > floor}
-        return plaintext
+        raise failed
 
 
 def sign_bytes(private_key: Ed25519PrivateKey, data: bytes) -> bytes:

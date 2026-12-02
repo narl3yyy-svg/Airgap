@@ -1484,6 +1484,7 @@ class TransferMixin:
                 if out.next < transfer.size and out.next - out.acked < params.window:
                     length = min(params.chunk, transfer.size - out.next)
                     nonce, aes = link.crypto.reserve()
+                    link.crypto.count(length)  # (towards the re-key byte limit)
                     framed = link.transport == "tcp"
                     frame, sent = await asyncio.to_thread(
                         self._prep_chunk, fh, out, transfer, out.next, length,
