@@ -81,6 +81,56 @@ jobs:
           bash scripts/check_bundled_tor.sh desktop/dist/win-unpacked/resources/backend/tor/tor/tor.exe
           sha256sum "$EXE" | tee "$EXE.sha256"
 
+      # Code signing through SignPath (free for open-source projects; see
+      # docs/CODE_SIGNING.md). Signs when the secret SIGNPATH_API_TOKEN and the
+      # variable SIGNPATH_ORGANIZATION_ID are set; otherwise the installer stays
+      # unsigned, as before (Windows shows "unknown publisher").
+      - name: Code signing configured?
+        id: signpath
+        env:
+          TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          ORG: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          if [ -n "$TOKEN" ] && [ -n "$ORG" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No SignPath secret/variable: the installer is not code-signed"
+          fi
+
+      - name: Upload the unsigned installer for signing
+        id: unsigned
+        if: steps.signpath.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-x64-setup
+          path: desktop/dist/Airgap-${{ steps.version.outputs.version }}-windows-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign with SignPath
+        if: steps.signpath.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'Airgap' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: desktop/dist/signed
+
+      - name: Use the signed installer
+        if: steps.signpath.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          v="${{ steps.version.outputs.version }}"
+          EXE="desktop/dist/Airgap-$v-windows-x64-setup.exe"
+          SIGNED="desktop/dist/signed/$(basename "$EXE")"
+          test -f "$SIGNED"
+          mv -f "$SIGNED" "$EXE"
+          powershell -NoProfile -Command "\$s = Get-AuthenticodeSignature '$EXE'; \$s.Status; if (\$s.Status -ne 'Valid') { exit 1 }"
+          sha256sum "$EXE" | tee "$EXE.sha256"
+
       - uses: actions/upload-artifact@v4
         with:
           name: Airgap-${{ steps.version.outputs.version }}-windows-x64-setup

@@ -47,7 +47,15 @@ if [[ "$WHAT" == "all" || "$WHAT" == "mac" ]]; then
   "$PY" scripts/prepare_backend.py mac-arm64
   npx electron-builder --mac --arm64
   APP="dist/mac-arm64/Airgap.app"
-  if [[ "$(uname -s)" == "Darwin" && -n "${MAC_SIGN_IDENTITY:-}" ]]; then
+  if [[ "$(uname -s)" == "Darwin" && -n "${MAC_SIGN_IDENTITY:-}" && "${MAC_SIGN_DEVELOPER_ID:-}" == "1" ]]; then
+    # An Apple Developer ID (docs/CODE_SIGNING.md): hardened runtime and a
+    # secure timestamp, as notarization requires; every binary inside
+    # (Electron, Python and its libraries, Tor) is signed too.
+    codesign --force --deep --options runtime --timestamp \
+      --entitlements build/entitlements.mac.plist --sign "$MAC_SIGN_IDENTITY" "$APP"
+    codesign -dvv "$APP" 2>&1 | grep -q "Authority=Developer ID Application" || {
+      echo "[desktop] not signed with the Developer ID" >&2; exit 1; }
+  elif [[ "$(uname -s)" == "Darwin" && -n "${MAC_SIGN_IDENTITY:-}" ]]; then
     # Signed with Airgap's own certificate (narl3yyy-svg; see
     # .github/workflows/macos-dmg.yml): the same signature every version, so
     # macOS keeps the Screen Recording, camera and microphone permissions you

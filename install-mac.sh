@@ -13,6 +13,8 @@
 set -euo pipefail
 
 REPO="narl3yyy-svg/Airgap"
+# The release signing key (minisign; airgap-release.pub in the repository).
+RELEASE_KEY="RWRnIgh2JKQOFPo0s37jrj3bhEPf4QPBlXe4RlW+MW7ASFuO2VtI3ZTb"
 DEST="/Applications/Airgap.app"
 TMP=""
 MNT=""
@@ -30,6 +32,37 @@ trap cleanup EXIT
 major="$(sw_vers -productVersion | cut -d. -f1)"
 (( major >= 12 )) || die "Airgap needs macOS 12 or newer."
 
+# verify_minisig FILE SIGFILE PUBKEY_BASE64 -> 0 if good (minisign or OpenSSL 3)
+verify_minisig() {
+  local file="$1" sig="$2" pub="$3" w
+  if command -v minisign >/dev/null; then
+    minisign -Vqm "$file" -x "$sig" -P "$pub" >/dev/null 2>&1
+    return
+  fi
+  command -v openssl >/dev/null && openssl version | grep -q "^OpenSSL [3-9]" || return 2
+  w="$(mktemp -d)"
+  # The public key: "Ed" + key id (8) + Ed25519 key (32) -> a PEM OpenSSL reads.
+  printf '%s' "$pub" | base64 -d > "$w/pk" 2>/dev/null || { rm -rf "$w"; return 1; }
+  [[ "$(head -c 2 "$w/pk")" == "Ed" && "$(stat -c %s "$w/pk" 2>/dev/null || wc -c < "$w/pk")" -eq 42 ]] || { rm -rf "$w"; return 1; }
+  { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; tail -c 32 "$w/pk"; } > "$w/pk.der"
+  openssl pkey -pubin -inform DER -in "$w/pk.der" -out "$w/pk.pem" 2>/dev/null || { rm -rf "$w"; return 1; }
+  # The signature: "ED" (BLAKE2b-512 prehashed) + key id + 64 bytes; then the
+  # trusted comment and its own signature.
+  sed -n 2p "$sig" | base64 -d > "$w/s" 2>/dev/null
+  sed -n 4p "$sig" | base64 -d > "$w/gs" 2>/dev/null
+  local trusted; trusted="$(sed -n 3p "$sig")"; trusted="${trusted#trusted comment: }"
+  [[ "$(head -c 2 "$w/s")" == "ED" ]] || { rm -rf "$w"; return 1; }
+  [[ "$(head -c 10 "$w/s" | tail -c 8 | od -An -tx1 | tr -d ' \n')" == "$(head -c 10 "$w/pk" | tail -c 8 | od -An -tx1 | tr -d ' \n')" ]] || { rm -rf "$w"; return 1; }
+  tail -c 64 "$w/s" > "$w/sig64"
+  openssl dgst -blake2b512 -binary "$file" > "$w/digest"
+  { cat "$w/sig64"; printf '%s' "$trusted"; } > "$w/global"
+  if openssl pkeyutl -verify -pubin -inkey "$w/pk.pem" -rawin -in "$w/digest" -sigfile "$w/sig64" >/dev/null 2>&1 \
+     && openssl pkeyutl -verify -pubin -inkey "$w/pk.pem" -rawin -in "$w/global" -sigfile "$w/gs" >/dev/null 2>&1; then
+    rm -rf "$w"; return 0
+  fi
+  rm -rf "$w"; return 1
+}
+
 TMP="$(mktemp -d)"
 DMG="${1:-}"
 if [[ -n "$DMG" ]]; then
@@ -45,8 +78,24 @@ else
   DMG="$TMP/$(basename "$url")"
   say "Downloading $(basename "$url")..."
   curl -fL --proto '=https' --tlsv1.2 --retry 3 --progress-bar "$url" -o "$DMG"
-  curl -fsSL --proto '=https' --tlsv1.2 "$url.sha256" -o "$TMP/sum" || die "Couldn't download the checksum."
-  want="$(awk '{print $1}' "$TMP/sum")"
+  base="${url%/*}"
+  want=""
+  if curl -fsSL --proto '=https' --tlsv1.2 "$base/SHA256SUMS" -o "$TMP/SHA256SUMS" 2>/dev/null \
+     && curl -fsSL --proto '=https' --tlsv1.2 "$base/SHA256SUMS.minisig" -o "$TMP/SHA256SUMS.minisig" 2>/dev/null; then
+    rc=0; verify_minisig "$TMP/SHA256SUMS" "$TMP/SHA256SUMS.minisig" "$RELEASE_KEY" || rc=$?
+    if [[ $rc -eq 0 ]]; then
+      say "Signature OK (Airgap release key)."
+    elif [[ $rc -eq 2 ]]; then
+      say "To also check the release signature, install minisign (brew install minisign). Checking SHA-256 only."
+    else
+      die "The release's signature doesn't match Airgap's key. Nothing was installed."
+    fi
+    want="$(awk -v f="$(basename "$url")" '$2 == f {print $1}' "$TMP/SHA256SUMS")"
+  fi
+  if [[ -z "$want" ]]; then
+    curl -fsSL --proto '=https' --tlsv1.2 "$url.sha256" -o "$TMP/sum" || die "Couldn't download the checksum."
+    want="$(awk '{print $1}' "$TMP/sum")"
+  fi
   have="$(shasum -a 256 "$DMG" | awk '{print $1}')"
   [[ -n "$want" && "$want" == "$have" ]] || die "The download doesn't match its checksum. Nothing was installed; try again."
   say "Checksum OK."

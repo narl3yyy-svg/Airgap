@@ -57,22 +57,32 @@ jobs:
           v=$(python -c 'import re; print(re.search(r"__version__ = \"([^\"]+)\"", open("airgap/__init__.py").read()).group(1))')
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
-      # Airgap's own Mac signing certificate (self-signed, "narl3yyy-svg"), from
-      # the repository secrets MAC_SIGN_P12_BASE64 and MAC_SIGN_P12_PASSWORD.
-      # The same signature on every version keeps the permissions a user gave
-      # (Screen Recording, camera, microphone) across updates. Without the
-      # secrets the app is ad-hoc signed, as before.
+      # Signing (docs/CODE_SIGNING.md), the best that's configured:
+      #   1. An Apple Developer ID (secrets APPLE_DEVELOPER_ID_P12_BASE64 and
+      #      APPLE_DEVELOPER_ID_P12_PASSWORD): hardened runtime, and notarized
+      #      below when the App Store Connect API key secrets are set too.
+      #   2. Airgap's own certificate (self-signed, "narl3yyy-svg"; secrets
+      #      MAC_SIGN_P12_BASE64 and MAC_SIGN_P12_PASSWORD): the same signature on
+      #      every version keeps the permissions a user gave across updates.
+      #   3. Neither: ad-hoc signed, as before.
       - name: Signing certificate
         id: sign
         env:
+          DEVID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          DEVID_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
           P12_BASE64: ${{ secrets.MAC_SIGN_P12_BASE64 }}
           P12_PASSWORD: ${{ secrets.MAC_SIGN_P12_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -z "${P12_BASE64:-}" ] || [ -z "${P12_PASSWORD:-}" ]; then
-            echo "No MAC_SIGN_* secrets: the app is ad-hoc signed"
+          if [ -n "${DEVID_P12:-}" ] && [ -n "${DEVID_PASSWORD:-}" ]; then
+            KIND=devid; P12_BASE64="$DEVID_P12"; P12_PASSWORD="$DEVID_PASSWORD"
+          elif [ -n "${P12_BASE64:-}" ] && [ -n "${P12_PASSWORD:-}" ]; then
+            KIND=own
+          else
+            echo "No signing secrets: the app is ad-hoc signed"
             exit 0
           fi
+          export P12_PASSWORD
           KC="$RUNNER_TEMP/airgap-sign.keychain-db"
           KC_PW="$(openssl rand -hex 24)"
           P12="$RUNNER_TEMP/airgap-sign.p12"
@@ -83,20 +93,54 @@ jobs:
           security import "$P12" -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PW" "$KC" >/dev/null
           security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
-          # (Self-signed: trusted for code signing on this build machine only.)
-          openssl pkcs12 -in "$P12" -passin env:P12_PASSWORD -nokeys -legacy 2>/dev/null > "$RUNNER_TEMP/sign.pem" \
-            || openssl pkcs12 -in "$P12" -passin env:P12_PASSWORD -nokeys > "$RUNNER_TEMP/sign.pem"
-          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$RUNNER_TEMP/sign.pem" || true
-          SHA1="$(openssl x509 -in "$RUNNER_TEMP/sign.pem" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d :)"
-          rm -f "$P12" "$RUNNER_TEMP/sign.pem"
+          if [ "$KIND" = devid ]; then
+            SHA1="$(security find-identity -v -p codesigning "$KC" | awk '/Developer ID Application/ {print $2; exit}')"
+            test -n "$SHA1" || { echo "::error::The Developer ID .p12 has no 'Developer ID Application' identity"; exit 1; }
+            echo "developer_id=1" >> "$GITHUB_OUTPUT"
+          else
+            # (Self-signed: trusted for code signing on this build machine only.)
+            openssl pkcs12 -in "$P12" -passin env:P12_PASSWORD -nokeys -legacy 2>/dev/null > "$RUNNER_TEMP/sign.pem" \
+              || openssl pkcs12 -in "$P12" -passin env:P12_PASSWORD -nokeys > "$RUNNER_TEMP/sign.pem"
+            sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$RUNNER_TEMP/sign.pem" || true
+            SHA1="$(openssl x509 -in "$RUNNER_TEMP/sign.pem" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d :)"
+            rm -f "$RUNNER_TEMP/sign.pem"
+          fi
+          rm -f "$P12"
           echo "identity=$SHA1" >> "$GITHUB_OUTPUT"
-          echo "Signing with certificate $SHA1"
+          echo "Signing ($KIND) with certificate $SHA1"
 
       - name: Build the app and the disk image
         env:
           PYTHON: python
           MAC_SIGN_IDENTITY: ${{ steps.sign.outputs.identity }}
+          MAC_SIGN_DEVELOPER_ID: ${{ steps.sign.outputs.developer_id }}
         run: bash scripts/build_desktop.sh mac
+
+      # Notarization (Developer ID only), with an App Store Connect API key:
+      # secrets APPLE_API_KEY_P8 (the .p8 file's contents), APPLE_API_KEY_ID and
+      # APPLE_API_ISSUER. Apple checks the app; the ticket is stapled to the disk
+      # image so it opens without a warning, even offline.
+      - name: Notarize
+        if: steps.sign.outputs.developer_id == '1'
+        env:
+          API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          if [ -z "${API_KEY_P8:-}" ] || [ -z "${API_KEY_ID:-}" ] || [ -z "${API_ISSUER:-}" ]; then
+            echo "::notice::Developer ID signed, but no App Store Connect API key: not notarized"
+            exit 0
+          fi
+          v="${{ steps.version.outputs.version }}"
+          DMG="desktop/dist/Airgap-$v-macos-arm64.dmg"
+          KEY="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$API_KEY_P8" > "$KEY"
+          xcrun notarytool submit "$DMG" --key "$KEY" --key-id "$API_KEY_ID" --issuer "$API_ISSUER" --wait
+          rm -f "$KEY"
+          xcrun stapler staple "$DMG"
+          xcrun stapler validate "$DMG"
+          spctl --assess --type open --context context:primary-signature -v "$DMG"
 
       - name: Check the app
         run: |

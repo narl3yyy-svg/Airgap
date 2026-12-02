@@ -114,6 +114,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: "Airgap-*"  # (not the unsigned Windows build SignPath signs)
           merge-multiple: true
 
       - name: Source zip
@@ -126,6 +127,28 @@ jobs:
             awk -v name="$(basename "$f" .sha256)" '{print $1 "  " name}' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
           done
           ls -l dist
+
+      # SHA256SUMS lists every file of the release; with the MINISIGN_SECRET_KEY
+      # secret it's signed (SHA256SUMS.minisig, minisign's format; the public
+      # key is airgap-release.pub in the repository). install.sh and
+      # install-mac.sh check that signature. Without the secret: no signature.
+      - name: Checksums and signature
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          (cd dist && for f in *; do
+             case "$f" in *.sha256|SHA256SUMS*) continue ;; esac
+             sha256sum "$f"
+           done) > dist/SHA256SUMS
+          cat dist/SHA256SUMS
+          if [ -n "${MINISIGN_SECRET_KEY:-}" ]; then
+            pip install -q cryptography
+            python3 scripts/release_sign.py sign dist/SHA256SUMS
+            python3 scripts/release_sign.py verify dist/SHA256SUMS airgap-release.pub
+          else
+            echo "::notice::No MINISIGN_SECRET_KEY secret: SHA256SUMS is not signed"
+          fi
 
       - name: Release notes
         run: |
@@ -141,6 +164,10 @@ jobs:
             echo "| Source (Python 3.12+) | \`Airgap-$VERSION-source.zip\` |"
             echo
             echo "Each file has a \`.sha256\` checksum next to it."
+            if [ -f dist/SHA256SUMS.minisig ]; then
+              echo "\`SHA256SUMS\` lists them all and is signed (\`SHA256SUMS.minisig\`): check it with"
+              echo "\`minisign -Vm SHA256SUMS -P $(sed -n 2p airgap-release.pub)\`."
+            fi
             echo
             # This version's section of the release notes (without its heading).
             awk -v h="## v$VERSION " 'index($0, h) == 1 {on = 1; next} on && /^## v/ {exit} on' airgap/RELEASE_NOTES.md
