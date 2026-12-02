@@ -348,11 +348,11 @@ async def test_files_over_the_radio_use_most_of_the_line(tmp_path: Any, monkeypa
     """On a realistic 57600-baud radio pair (writes at the line's speed, USB
     packets of 62 bytes, 3 % of frames lost), a file moves at well over 40 %
     of the line's 5760 B/s (0.13.5 managed ~30 %; 0.18 ~47 %), and pings stay
-    short. (32 KiB shows the same rate as a bigger file in half the time: at
-    ~2.7 KB/s, 64 KiB alone took ~24 s and the test went over 30 s.)"""
+    short. (48 KiB: at ~2.7 KB/s, 64 KiB alone took ~24 s and the test went
+    over 30 s; 32 KiB was too short for a steady average.)"""
     from scripts.bench_serial_file import RadioBridge
 
-    SIZE = 32 * 1024  # noqa: N806
+    SIZE = 48 * 1024  # noqa: N806
 
     monkeypatch.setattr(android_serial, "_bridge", lambda: bridge)
     bridge = RadioBridge(57600, 0.03)
