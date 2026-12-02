@@ -69,6 +69,7 @@ jobs:
     uses: ./.github/workflows/macos-dmg.yml
     with:
       ref: ${{ needs.check.outputs.tag }}
+    secrets: inherit
   linux:
     needs: check
     uses: ./.github/workflows/linux-deb.yml

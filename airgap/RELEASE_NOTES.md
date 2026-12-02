@@ -23,6 +23,17 @@
   Recording* permission. Airgap now says so and opens the right page of
   System Settings (turn Airgap on, then quit and reopen Airgap).
 
+### Installing on a Mac
+- **One command:** `curl -fsSL https://raw.githubusercontent.com/narl3yyy-svg/Airgap/main/install-mac.sh | bash`
+  downloads the latest Airgap, checks its SHA-256, installs it in
+  *Applications* and opens it, without macOS's "unidentified developer"
+  warning. Run it again to update.
+- The Mac app is now signed with Airgap's own certificate (*narl3yyy-svg*),
+  the same on every version: macOS keeps the Screen Recording, camera and
+  microphone permissions you gave Airgap when you update it. (It isn't
+  Apple's paid Developer ID, so opening the .dmg the usual way still needs
+  *Open Anyway* once.)
+
 ### Group calls
 - People in a call only accept a connection from someone the person who
   started it added (before, a verified contact who knew the call's id could

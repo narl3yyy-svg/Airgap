@@ -80,8 +80,10 @@ The apps are not code-signed yet, so the first launch shows a warning:
 
 - **Windows:** SmartScreen → **More info → Run anyway**. When Windows Firewall
   asks, allow **Private networks**.
-- **macOS:** open the disk image and drag **Airgap** to *Applications*. Then
-  *System Settings → Privacy & Security* → **Open Anyway**.
+- **macOS:** in Terminal, `curl -fsSL https://raw.githubusercontent.com/narl3yyy-svg/Airgap/main/install-mac.sh | bash`
+  (downloads, checks and installs it; no security warning). Or open the disk
+  image, drag **Airgap** to *Applications*, then *System Settings → Privacy &
+  Security* → **Open Anyway**.
 - **Linux (.deb):** run `./install.sh`, or install with `sudo apt install ./Airgap-X.Y.Z-linux-amd64.deb`
   (see [below](#desktop-app-linux-ubuntu--kubuntu--debian-x64)).
 - **Android:** allow installing apps from your browser or file manager. The
@@ -312,7 +314,7 @@ The easiest way on a computer: download from [Releases](https://github.com/narl3
 | | File | Install |
 |---|---|---|
 | **Windows 10/11, x64** | `Airgap-X.Y.Z-windows-x64-setup.exe` | Run it and follow the steps (no admin rights needed; installs for your user). The first time, Windows SmartScreen may say *Windows protected your PC* because the installer isn't code-signed: **More info → Run anyway**. When Windows Firewall asks about *python.exe*, allow **Private networks** (contacts on your Wi-Fi/VPN connect to it). |
-| **macOS 12+, Apple silicon (M1 and later)** | `Airgap-X.Y.Z-macos-arm64.dmg` | Open the disk image and drag **Airgap** into *Applications*. The app isn't notarized by Apple, so the first time macOS says it can't check it: open *System Settings → Privacy & Security*, scroll down and click **Open Anyway** (or in Terminal: `xattr -dr com.apple.quarantine /Applications/Airgap.app`). Allow the camera and microphone when you start your first call. |
+| **macOS 12+, Apple silicon (M1 and later)** | `Airgap-X.Y.Z-macos-arm64.dmg` | **Easiest:** in Terminal, `curl -fsSL https://raw.githubusercontent.com/narl3yyy-svg/Airgap/main/install-mac.sh \| bash`. It downloads the latest release, checks its SHA-256, puts Airgap in *Applications* and opens it, with no warning (run it again to update). **Or** open the disk image and drag **Airgap** into *Applications*: Airgap is signed with its own certificate (*narl3yyy-svg*), not Apple's paid Developer ID, so the first time macOS says it can't check it. Open *System Settings → Privacy & Security*, scroll down and click **Open Anyway**. Allow the camera and microphone when you start your first call. The signature is the same on every version, so macOS keeps those permissions (and Screen Recording) when you update. |
 
 How it works:
 
@@ -831,6 +833,8 @@ pytest tests/ -v
 1. Bump the version in `airgap/__init__.py`, `pyproject.toml`, `desktop/package.json` and `android/app/build.gradle.kts` (`versionName`, and `versionCode` + 1), and add its section at the top of `airgap/RELEASE_NOTES.md`.
 2. Push, then tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 3. The workflow builds the Windows installer, the macOS disk image, the Linux .deb, the Android APK (signed with the release key from the repository secrets `AIRGAP_KEYSTORE_BASE64` and `AIRGAP_KEYSTORE_PASSWORD`) and the source zip, each with a `.sha256`, and publishes them on [GitHub Releases](https://github.com/narl3yyy-svg/Airgap/releases) with that version's notes.
+
+**Mac signing:** the repository secrets `MAC_SIGN_P12_BASE64` and `MAC_SIGN_P12_PASSWORD` hold Airgap's own code-signing certificate (self-signed, *narl3yyy-svg*); the Mac app is signed with it on every release, so its signature (and the permissions users gave it) stays the same across versions. Without them it's ad-hoc signed.
 
 To publish a release again (e.g. after adding the signing secrets): *Actions → Release → Run workflow* on `main` rebuilds the tag of main's version and replaces its files.
 

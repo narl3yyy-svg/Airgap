@@ -11,7 +11,8 @@
 #   bash scripts/build_desktop.sh linux      # only Linux (.deb; build it on Linux)
 #
 # Needs: Node.js 20+, Python 3.12, and for the Windows installer on Linux/macOS
-# Wine (64- and 32-bit: wine64 + wine32). The Mac app is ad-hoc signed with
+# Wine (64- and 32-bit: wine64 + wine32). With MAC_SIGN_IDENTITY set (a
+# certificate in the keychain) the Mac app is signed with it; otherwise it's ad-hoc signed with
 # Apple's codesign on a Mac, or rcodesign (https://github.com/indygreg/apple-platform-rs)
 # anywhere else; without either it isn't signed and macOS won't open it.
 set -euo pipefail
@@ -46,7 +47,15 @@ if [[ "$WHAT" == "all" || "$WHAT" == "mac" ]]; then
   "$PY" scripts/prepare_backend.py mac-arm64
   npx electron-builder --mac --arm64
   APP="dist/mac-arm64/Airgap.app"
-  if [[ "$(uname -s)" == "Darwin" ]]; then
+  if [[ "$(uname -s)" == "Darwin" && -n "${MAC_SIGN_IDENTITY:-}" ]]; then
+    # Signed with Airgap's own certificate (narl3yyy-svg; see
+    # .github/workflows/macos-dmg.yml): the same signature every version, so
+    # macOS keeps the Screen Recording, camera and microphone permissions you
+    # gave Airgap when you update it.
+    codesign --force --deep --timestamp=none --sign "$MAC_SIGN_IDENTITY" "$APP"
+    codesign -dvv "$APP" 2>&1 | grep -q "Authority=narl3yyy-svg" || {
+      echo "[desktop] signed with the wrong certificate" >&2; exit 1; }
+  elif [[ "$(uname -s)" == "Darwin" ]]; then
     codesign --force --deep --sign - "$APP"
   elif command -v rcodesign >/dev/null; then
     rcodesign sign "$APP" >/dev/null
