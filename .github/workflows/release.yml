@@ -59,6 +59,15 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
+  # The full test suite (slow tests included) on the tag: nothing is
+  # published unless it passes.
+  tests:
+    needs: check
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.check.outputs.tag }}
+      full: true
+
   windows:
     needs: check
     uses: ./.github/workflows/windows-exe.yml
@@ -83,10 +92,12 @@ jobs:
     secrets: inherit
 
   publish:
-    needs: [check, windows, macos, linux, android]
-    # (The APK is optional: without the signing secrets the release has none.)
+    needs: [check, tests, windows, macos, linux, android]
+    # (The APK is optional: without the signing secrets the release has none.
+    # The tests are not: a release whose full test suite fails isn't published.)
     if: >-
-      always() && needs.check.result == 'success' && needs.windows.result == 'success'
+      always() && needs.check.result == 'success' && needs.tests.result == 'success'
+      && needs.windows.result == 'success'
       && needs.macos.result == 'success' && needs.linux.result == 'success'
     runs-on: ubuntu-latest
     permissions:

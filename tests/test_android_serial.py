@@ -251,6 +251,7 @@ class AirBridge:
         self.gens.pop(gen, None)
 
 
+@pytest.mark.slow
 async def test_contacts_find_each_other_and_chat_over_the_radio(
     tmp_path: Any, monkeypatch: Any
 ) -> None:

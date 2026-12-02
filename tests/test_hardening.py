@@ -9,6 +9,8 @@ import zlib
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 import airgap.core  # noqa: F401  (import order: core before transports)
 from airgap.core.protocol import beacon
 from airgap.core.protocol.crypto import KeyExchange
@@ -31,6 +33,7 @@ from tests.test_transfer_engine import pair  # noqa: F401  (fixture)
 # ── The radio: anyone in range can transmit ──
 
 
+@pytest.mark.slow
 async def test_a_stranger_on_the_radio_cant_replace_a_contacts_session(
     radio_pair: Any, tmp_path: Path  # noqa: F811
 ) -> None:
@@ -52,6 +55,7 @@ async def test_a_stranger_on_the_radio_cant_replace_a_contacts_session(
     assert a.get_link(eve.identities["tcp"].hash_id) is None
 
 
+@pytest.mark.slow
 async def test_a_replayed_beacon_doesnt_drop_the_radio_session(
     radio_pair: Any, monkeypatch: Any  # noqa: F811
 ) -> None:

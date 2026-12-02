@@ -1,0 +1,80 @@
+name: Checks
+
+# Lint, type-check and test on every push and pull request.
+#
+#   fast  every push and pull request: the whole suite except the tests
+#         marked "slow" (long network and serial-radio simulations)
+#   full  pull requests to main, a manual run, and every release (release.yml
+#         calls this workflow and publishes nothing unless it passes)
+#
+# Locally: scripts/check.sh (fast) or scripts/check.sh --full.
+on:
+  push:
+    branches: ["**"]
+    tags-ignore: ["v*"]  # (a release runs the full suite through release.yml)
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Run the slow tests too"
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit or tag to check"
+        type: string
+        default: ""
+      full:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ inputs.ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: ruff
+        run: ruff check airgap tests
+
+      - name: mypy
+        run: mypy airgap
+
+      - name: pytest
+        env:
+          FULL: ${{ (github.event_name == 'pull_request' && github.base_ref == 'main') || inputs.full == true }}
+        run: |
+          if [ "$FULL" = "true" ]; then
+            echo "Full suite (slow tests included)"
+            pytest tests/ -q --timeout=120 -p no:cacheprovider
+          else
+            echo "Fast suite (slow tests: on pull requests to main and releases)"
+            pytest tests/ -q --timeout=60 -m "not slow" -p no:cacheprovider
+          fi

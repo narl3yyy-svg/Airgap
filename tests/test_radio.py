@@ -116,6 +116,7 @@ async def test_strangers_are_not_discovered_and_get_no_answer(
     assert not _on_radio(a, b)
 
 
+@pytest.mark.slow
 async def test_a_side_that_lost_its_session_gets_it_back(
     radios: tuple[MessagingBackend, MessagingBackend], monkeypatch: Any
 ) -> None:
@@ -138,6 +139,7 @@ async def test_a_side_that_lost_its_session_gets_it_back(
         lambda: any(m["text"] == "back on the air" for m in a.get_messages()), timeout=30)
 
 
+@pytest.mark.slow
 async def test_the_other_side_dials_when_the_first_one_does_not(
     radios: tuple[MessagingBackend, MessagingBackend], monkeypatch: Any
 ) -> None:
@@ -154,6 +156,7 @@ async def test_the_other_side_dials_when_the_first_one_does_not(
     assert await wait_for(lambda: _on_radio(a, b) and _on_radio(b, a), timeout=60)
 
 
+@pytest.mark.slow
 async def test_a_busy_radio_session_is_not_reaped(
     radios: tuple[MessagingBackend, MessagingBackend],
 ) -> None:
@@ -170,6 +173,7 @@ async def test_a_busy_radio_session_is_not_reaped(
     assert _on_radio(a, b)
 
 
+@pytest.mark.slow
 async def test_tor_never_replaces_a_working_radio_session(
     radios: tuple[MessagingBackend, MessagingBackend],
 ) -> None:
@@ -181,6 +185,7 @@ async def test_tor_never_replaces_a_working_radio_session(
     assert a._direct_alive(b.identities["tcp"].hash_id)
 
 
+@pytest.mark.slow
 async def test_a_lost_handshake_answer_leaves_nobody_claiming_a_session(
     radios: tuple[MessagingBackend, MessagingBackend], monkeypatch: Any
 ) -> None:
@@ -215,6 +220,7 @@ async def test_a_lost_handshake_answer_leaves_nobody_claiming_a_session(
     assert await wait_for(lambda: _on_radio(a, b) and _on_radio(b, a), timeout=60)
 
 
+@pytest.mark.slow
 async def test_the_radio_takes_over_from_an_internet_session(
     radios: tuple[MessagingBackend, MessagingBackend], monkeypatch: Any
 ) -> None:
@@ -235,6 +241,7 @@ async def test_the_radio_takes_over_from_an_internet_session(
         lambda: any(m["text"] == "radio first" for m in b.get_messages()), timeout=30)
 
 
+@pytest.mark.slow
 async def test_the_same_wifi_takes_over_from_the_radio(
     radios: tuple[MessagingBackend, MessagingBackend], monkeypatch: Any
 ) -> None:
@@ -255,6 +262,7 @@ async def test_the_same_wifi_takes_over_from_the_radio(
                           and link.transport == "tcp", timeout=30)
 
 
+@pytest.mark.slow
 async def test_both_sides_dialing_at_once_still_connect(
     radios: tuple[MessagingBackend, MessagingBackend], monkeypatch: Any
 ) -> None:
@@ -275,6 +283,7 @@ async def test_both_sides_dialing_at_once_still_connect(
         lambda: any(m["text"] == "crossed" for m in b.get_messages()), timeout=30)
 
 
+@pytest.mark.slow
 async def test_call_audio_goes_as_radio_datagrams(
     radios: tuple[MessagingBackend, MessagingBackend], monkeypatch: Any
 ) -> None:
@@ -300,6 +309,7 @@ async def test_call_audio_goes_as_radio_datagrams(
     assert config is not None and config["narrow"] is True
 
 
+@pytest.mark.slow
 async def test_file_over_the_radio_shows_speed_and_time_left(
     radios: tuple[MessagingBackend, MessagingBackend], tmp_path: Any
 ) -> None:
@@ -328,6 +338,7 @@ async def test_file_over_the_radio_shows_speed_and_time_left(
     assert all(isinstance(u["eta_s"], int) for u in moving if u["offset"] < u["size"])
 
 
+@pytest.mark.slow
 async def test_files_over_the_radio_use_most_of_the_line(tmp_path: Any, monkeypatch: Any) -> None:
     """On a realistic 57600-baud radio pair (writes at the line's speed, USB
     packets of 62 bytes, 3 % of frames lost), a file moves at well over 40 %
@@ -366,6 +377,7 @@ async def test_files_over_the_radio_use_most_of_the_line(tmp_path: Any, monkeypa
             await node.stop()
 
 
+@pytest.mark.slow
 async def test_cancelling_a_radio_transfer_frees_the_link(
     radios: tuple[MessagingBackend, MessagingBackend], tmp_path: Any
 ) -> None:

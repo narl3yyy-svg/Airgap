@@ -18,6 +18,8 @@ from airgap.transports import android_serial
 from tests.test_e2e_nodes import make_node, wait_for
 from tests.test_radio import PORTS, _befriend, _on_radio
 
+pytestmark = pytest.mark.slow  # (all of them simulate radios and network switches)
+
 
 @pytest.fixture
 async def radio_pair(tmp_path: Any, monkeypatch: Any) -> AsyncIterator[Any]:

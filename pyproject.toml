@@ -38,6 +38,7 @@ dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
     "pytest-cov>=5.0",
+    "pytest-timeout>=2.3",
     "ruff>=0.3",
 ]
 
@@ -86,4 +87,7 @@ disable_error_code = ["return-value", "union-attr", "arg-type"]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 asyncio_default_fixture_loop_scope = "function"
-markers = ["real_network: uses the real STUN/IPv6 functions instead of the offline stand-ins"]
+markers = [
+    "real_network: uses the real STUN/IPv6 functions instead of the offline stand-ins",
+    "slow: long network or serial-radio simulation (run with the full suite: scripts/check.sh --full)",
+]

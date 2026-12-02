@@ -6,6 +6,8 @@ import asyncio
 import os
 import random
 
+import pytest
+
 import airgap.core  # noqa: F401  (import order: core before transports)
 from airgap.transports.serial_link import SerialLink
 
@@ -164,6 +166,7 @@ class HalfDuplexRadio:
             loop.call_later(0.03, lambda f=frame: asyncio.ensure_future(self.ends[other].feed(f)))
 
 
+@pytest.mark.slow
 async def test_both_sides_talking_at_once_over_a_half_duplex_radio() -> None:
     """Each side sends a handshake at the same moment over a slow,
     half-duplex radio with a 1 KiB buffer: both get through (listening
@@ -210,6 +213,7 @@ async def test_datagrams_go_at_once_and_unacknowledged() -> None:
         await b.stop()
 
 
+@pytest.mark.slow
 async def test_urgent_messages_overtake_queued_file_data() -> None:
     """A chat message sent while file data is queued goes out before it."""
     a, b, got = await _pair(loss=0.0, corrupt=0.0)

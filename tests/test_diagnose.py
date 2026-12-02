@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from tests.test_e2e_nodes import make_node, trust
 
 
+@pytest.mark.slow
 async def test_diagnose_reports_reachable_and_dead_addresses(tmp_path: Path) -> None:
     a = make_node(tmp_path, "alice")
     b = make_node(tmp_path, "bob")
