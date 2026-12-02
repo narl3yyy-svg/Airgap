@@ -288,7 +288,9 @@ async def test_call_audio_goes_as_radio_datagrams(
     radios: tuple[MessagingBackend, MessagingBackend], monkeypatch: Any
 ) -> None:
     """Voice packets go as single unacknowledged radio packets, sealed with
-    the session keys, and reach the other phone's call relay."""
+    the session keys, and reach the other phone's call relay. (The simulated
+    air loses 3 % of what's sent and voice isn't resent: a few packets, so a
+    lost one doesn't fail the test.)"""
     a, b = radios
     _befriend(a, b)
     _befriend(b, a)
@@ -300,11 +302,14 @@ async def test_call_audio_goes_as_radio_datagrams(
                         lambda h, src, dst, data: heard.append((h, src, dst, data)))
     assert a.serial_transport is not None
     before = a.serial_transport.link_stats()["datagrams_out"]
-    voice = os.urandom(90)
-    await a._send_call_media(b.identities["tcp"].hash_id, 49152, 49153, voice)
-    assert await wait_for(lambda: bool(heard), timeout=10)
-    assert heard[0] == (a.identities["tcp"].hash_id, 49152, 49153, voice)
-    assert a.serial_transport.link_stats()["datagrams_out"] == before + 1
+    voices = [os.urandom(90) for _ in range(6)]
+    for voice in voices:
+        await a._send_call_media(b.identities["tcp"].hash_id, 49152, 49153, voice)
+        await asyncio.sleep(0.06)  # (a voice packet every 60 ms, as in a radio call)
+    assert await wait_for(lambda: len(heard) >= 3, timeout=10)
+    ah = a.identities["tcp"].hash_id
+    assert all(h == (ah, 49152, 49153, h[3]) and h[3] in voices for h in heard)
+    assert a.serial_transport.link_stats()["datagrams_out"] == before + len(voices)  # (one each)
     config = await a.call_ice_config(b.identities["tcp"].hash_id)
     assert config is not None and config["narrow"] is True
 
@@ -342,8 +347,12 @@ async def test_file_over_the_radio_shows_speed_and_time_left(
 async def test_files_over_the_radio_use_most_of_the_line(tmp_path: Any, monkeypatch: Any) -> None:
     """On a realistic 57600-baud radio pair (writes at the line's speed, USB
     packets of 62 bytes, 3 % of frames lost), a file moves at well over 40 %
-    of the line's 5760 B/s (0.13.5 managed ~30 %), and pings stay short."""
+    of the line's 5760 B/s (0.13.5 managed ~30 %; 0.18 ~47 %), and pings stay
+    short. (32 KiB shows the same rate as a bigger file in half the time: at
+    ~2.7 KB/s, 64 KiB alone took ~24 s and the test went over 30 s.)"""
     from scripts.bench_serial_file import RadioBridge
+
+    SIZE = 32 * 1024  # noqa: N806
 
     monkeypatch.setattr(android_serial, "_bridge", lambda: bridge)
     bridge = RadioBridge(57600, 0.03)
@@ -361,14 +370,14 @@ async def test_files_over_the_radio_use_most_of_the_line(tmp_path: Any, monkeypa
         assert await wait_for(lambda: _on_radio(a, b) and _on_radio(b, a), timeout=60)
         await asyncio.sleep(3)  # (the new session's own messages go first)
         src = tmp_path / "video.bin"
-        src.write_bytes(os.urandom(64 * 1024))
+        src.write_bytes(os.urandom(SIZE))
         started = time.monotonic()
         result = await a.send_file(b.identities["tcp"].hash_id, src)
         assert result is not None
         tid = result["id"]
         assert await wait_for(lambda: b._transfers.get(tid) is not None
                               and b._transfers[tid].state.value == "complete", timeout=120)
-        speed = 64 * 1024 / (time.monotonic() - started)
+        speed = SIZE / (time.monotonic() - started)
         assert speed > 2400, f"{speed:.0f} B/s"
         link = a.get_link(b.identities["tcp"].hash_id)
         assert link is not None and (link.rtt_ms or 0) < 2000
