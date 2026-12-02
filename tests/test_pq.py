@@ -153,3 +153,14 @@ async def test_changed_post_quantum_key_is_refused(tmp_path: Path) -> None:
     finally:
         await a.stop()
         await b.stop()
+
+
+def test_the_backend_in_use_is_named(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """The log and Settings say which implementation signs and encapsulates,
+    and whether it runs in constant time (the pure-Python one doesn't)."""
+    from airgap.core.protocol import pq
+
+    assert "constant-time" in pq.backend_description()
+    monkeypatch.setattr(pq, "_NATIVE", False)
+    assert "not constant-time" in pq.backend_description()
+    assert pq.backend_name() == "pure-python"

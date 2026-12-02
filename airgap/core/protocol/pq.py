@@ -38,6 +38,16 @@ def backend_name() -> str:
     return "cryptography" if _NATIVE else "pure-python"
 
 
+def backend_description() -> str:
+    """For the log and Settings: which implementation does the post-quantum
+    half of every handshake, and whether it runs in constant time."""
+    if _NATIVE:
+        import cryptography
+
+        return f"native (cryptography {cryptography.__version__}, OpenSSL; constant-time)"
+    return "pure Python (kyber-py / dilithium-py; not constant-time)"
+
+
 # ── ML-KEM-768 ──
 
 

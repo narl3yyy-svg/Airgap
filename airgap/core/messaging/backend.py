@@ -221,6 +221,9 @@ class MessagingBackend(
             port = self.config.serial_port or None
             self.serial_transport = SerialTransport(port=port, baudrate=self.config.serial_baud)
             self._wire_transport(self.serial_transport)
+        from airgap.core.protocol import pq
+
+        log.info("Post-quantum crypto (ML-KEM-768, ML-DSA-65): %s", pq.backend_description())
         self.restore_transfers()  # needs the identities: which side of each file we are
         self.load_message_history()
 

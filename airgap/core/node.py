@@ -9,6 +9,7 @@ from typing import Any
 
 from airgap import __version__
 from airgap.core.messaging.backend import MessagingBackend, NodeConfig
+from airgap.core.protocol.pq import backend_description as pq_backend_description
 from airgap.core.settings import AppSettings
 from airgap.core.trusted import TrustedPeer
 from airgap.utils.logging import get_logger
@@ -197,6 +198,7 @@ class AirgapNode:
             "web_port": self.settings.web_port,
             "version": __version__,
             "installed_version": installed_version(),  # (newer on disk: restart to use it)
+            "pq_backend": pq_backend_description(),
             "auto_announce": False,
             "transports": self.backend.get_transport_status(),
         }

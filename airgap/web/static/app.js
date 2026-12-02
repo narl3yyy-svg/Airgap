@@ -3277,6 +3277,12 @@
 
     const verEl = $("#stat-version");
     if (data.version && verEl) verEl.textContent = `v${data.version}`;
+    if (data.pq_backend) {
+      const pqEl = $("#pq-backend");
+      if (pqEl) pqEl.textContent = data.pq_backend;
+      const line = $("#pq-backend-line");
+      if (line) line.hidden = false;
+    }
     // Installed an update while this kept running (in the tray): the old
     // version still runs until a restart, so say so.
     const newer = data.installed_version && data.version && data.installed_version !== data.version
