@@ -19,6 +19,7 @@ class AirgapApplication : Application() {
             Log.e(TAG, "Uncaught on ${thread.name}", error)
             prev?.uncaughtException(thread, error)
         }
+        loadPostQuantumLibrary()
         try {
             if (!Python.isStarted()) {
                 Python.start(AndroidPlatform(this))
@@ -30,6 +31,21 @@ class AirgapApplication : Application() {
         } catch (e: Exception) {
             Log.e(TAG, "Python.start failed", e)
             pythonError = e.message ?: e.javaClass.simpleName
+        }
+    }
+
+    /**
+     * Load libairgap_pq (constant-time ML-DSA / ML-KEM) before Python starts,
+     * so pq.py's ctypes.CDLL("libairgap_pq.so") finds it already loaded. If it
+     * is missing, pq.py falls back to pure Python and Settings says so.
+     */
+    private fun loadPostQuantumLibrary() {
+        try {
+            System.loadLibrary("airgap_pq")
+            val extracted = java.io.File(applicationInfo.nativeLibraryDir, "libairgap_pq.so")
+            if (extracted.exists()) android.system.Os.setenv("AIRGAP_PQ_LIB", extracted.path, true)
+        } catch (e: Throwable) {
+            Log.e(TAG, "libairgap_pq not loaded: post-quantum crypto falls back to pure Python", e)
         }
     }
 

@@ -20,6 +20,7 @@ on:
     paths:
       - "airgap/**"
       - "android/**"
+      - "native/**"
       - "scripts/build-android.sh"
       - "scripts/sync-android-python.sh"
       - "pyproject.toml"
@@ -106,6 +107,13 @@ jobs:
             grep -q "certificate SHA-256 digest: $RELEASE_CERT_SHA256" certs.txt
           fi
           sha256sum "$APK" | tee "$APK.sha256"
+
+      - name: Check the post-quantum library is in the APK
+        run: |
+          set -euo pipefail
+          APK=$(ls android/app/build/outputs/apk/*/Airgap-*.apk | head -1)
+          unzip -l "$APK" | grep -E "lib/arm64-v8a/libairgap_pq.so" \
+            || { echo "::error::libairgap_pq.so is missing from $APK"; exit 1; }
 
       - name: Remove the key
         if: always()

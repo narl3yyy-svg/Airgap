@@ -12,8 +12,8 @@ android {
         applicationId = "com.airgap.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 145
-        versionName = "0.18.7"
+        versionCode = 146
+        versionName = "0.18.8"
 
         ndk {
             // One APK for phones (arm64). For an emulator or Chromebook add
@@ -72,6 +72,16 @@ android {
 
     buildFeatures {
         buildConfig = true
+    }
+
+    // libairgap_pq: constant-time ML-DSA-65 / ML-KEM-768 (mldsa-native and
+    // mlkem-native) for airgap/core/protocol/pq.py, since Chaquopy's
+    // cryptography is too old to have them. See native/airgap_pq/VENDOR.md.
+    externalNativeBuild {
+        cmake {
+            path = file("../../native/airgap_pq/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 }
 

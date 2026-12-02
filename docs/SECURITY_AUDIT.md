@@ -85,12 +85,15 @@ the group-call join check runs in the page (see below).
    sealed just before a re-key still open, for 30 s, under the previous key
    (they used to be dropped silently, on every re-key and path change).
    Nothing is ever sealed with an old key, and no nonce is reused.
-4. **ML-DSA on Android isn't constant-time (open, design in
-   `docs/design/ANDROID_NATIVE_PQ.md`).** Android uses pure-Python ML-DSA. Every
-   handshake signs with the long-term ML-DSA key. Contacts, and strangers on
-   the same LAN (20 handshakes a minute), can collect timing samples. The
-   Ed25519 half of the hybrid signature is unaffected. *Settings → Privacy*
-   and the log now say which implementation is in use.
+4. **ML-DSA on Android wasn't constant-time (fixed in 0.18.8).** Android
+   used pure-Python ML-DSA, and every handshake signs with the long-term
+   ML-DSA key: contacts, and strangers on the same LAN (20 handshakes a
+   minute), could collect timing samples. The APK now carries
+   `libairgap_pq.so`, built from mldsa-native and mlkem-native (constant-time
+   C, `native/airgap_pq/VENDOR.md`). It must derive the known FIPS 204 key
+   from a fixed seed before it's used; otherwise the app falls back to pure
+   Python. *Settings → Privacy* and the log say which implementation is in
+   use.
 5. **A verification hint in the session (by design, 0.18.3).** Each side tells
    the other whether it has verified them. A contact who lies gains nothing:
    files and calls are still refused unless the receiver verified the sender

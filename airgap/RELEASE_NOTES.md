@@ -1,5 +1,15 @@
 # Airgap Release Notes
 
+## v0.18.8 (2026-12-02)
+
+### Security
+- **Android: constant-time post-quantum crypto.** ML-DSA-65 (the identity
+  key that signs every handshake) and ML-KEM-768 now run in native code
+  built into the app (mldsa-native and mlkem-native), instead of pure
+  Python that wasn't constant-time. Keys are unchanged: the same identity,
+  the same safety numbers. *Settings → Privacy* shows "native
+  (mldsa-native …; constant-time)".
+
 ## v0.18.7 (2026-12-01)
 
 ### Profile pictures

@@ -1,6 +1,14 @@
 # Design note: constant-time ML-DSA (and ML-KEM) on Android
 
-Status: **proposal, waiting for approval** (review item 4).
+Status: **built** (review item 4). What changed from the proposal below:
+PQClean was archived read-only in 2026, so the library is built from its
+maintained successors, **mldsa-native and mlkem-native** v2.1.0 (PQ Code
+Package; portable C, constant-time, partly formally verified). The code is in
+`native/airgap_pq/` (shared by the APK's CMake build and the desktop tests),
+not under `android/`. The library is loaded from Kotlin at app start, and
+`pq.py` checks it against a known FIPS 204 key before using it. The log and
+Settings read "native (mldsa-native 2.1.0, mlkem-native 2.1.0;
+constant-time)".
 
 ## What's there now
 

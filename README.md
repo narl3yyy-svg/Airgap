@@ -200,7 +200,7 @@ airgap/
       framing.py            # Length + CRC32 frames
       messages.py           # Binary message types
       crypto.py             # Hybrid handshake, session keys, AES-GCM, replay window
-      pq.py                 # ML-KEM-768 / ML-DSA-65 (cryptography or pure Python)
+      pq.py                 # ML-KEM-768 / ML-DSA-65 (cryptography, native/airgap_pq on Android, or pure Python)
       signed.py             # Signed payload helpers
     messaging/              # Mixin-composed backend
       backend.py            # Orchestrator
@@ -259,10 +259,10 @@ See [airgap/RELEASE_NOTES.md](airgap/RELEASE_NOTES.md) (0.18) and [docs/RELEASE_
 - [x] Calls and screen sharing without a microphone or camera (0.18.5)
 - [x] Group calls (add people, remove for a while), floating call window on the desktop, click your picture to share a screen (0.18.6)
 - [x] Profile pictures for contacts only, All media per chat, pinch to zoom shared screens, Mac screen-recording permission, minimize to tray (0.18.7)
+- [x] Constant-time post-quantum crypto on Android: native ML-DSA / ML-KEM (0.18.8)
 
 **Next**
 
-- [ ] Constant-time post-quantum signatures on Android (native ML-DSA; [design](docs/design/ANDROID_NATIVE_PQ.md))
 - [ ] Groups that keep working without their owner ([design](docs/design/GROUPS_WITHOUT_OWNER.md))
 - [ ] One identity on a phone and a laptop ([design](docs/design/MULTI_DEVICE.md))
 - [ ] An opt-in mailbox on your own always-on device ([design](docs/design/OWN_MAILBOX.md))

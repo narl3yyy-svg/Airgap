@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import secrets
+import shutil
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 from cryptography.exceptions import InvalidSignature
@@ -92,23 +98,98 @@ def test_handshake_is_bound_to_its_recipient() -> None:
         )
 
 
-def test_pure_python_and_native_interoperate(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Android (pure Python) and desktop (cryptography) produce the same keys."""
-    if not pq._NATIVE:
-        pytest.skip("native ML-KEM/ML-DSA not available")
-    seed = bytes(range(32))
-    native = pq.DsaKey(seed)
-    monkeypatch.setattr(pq, "_NATIVE", False)
-    pure = pq.DsaKey(seed)
-    assert pure.public == native.public
-    sig = pure.sign(b"m")
-    monkeypatch.setattr(pq, "_NATIVE", True)
-    assert pq.dsa_verify(native.public, b"m", sig)
-    ek, dk = pq.kem_keygen()  # native key pair
-    monkeypatch.setattr(pq, "_NATIVE", False)
-    shared, ct = pq.kem_encapsulate(ek)  # pure-Python encapsulation
-    monkeypatch.setattr(pq, "_NATIVE", True)
-    assert pq.kem_decapsulate(dk, ct) == shared
+@pytest.fixture(scope="module")
+def native_lib(tmp_path_factory: pytest.TempPathFactory) -> Any:
+    """libairgap_pq built from native/airgap_pq for this machine, as the
+    Android APK builds it."""
+    if not shutil.which(os.environ.get("CC", "cc")):
+        pytest.skip("no C compiler")
+    out = tmp_path_factory.mktemp("pq") / "libairgap_pq.so"
+    root = Path(__file__).resolve().parent.parent
+    subprocess.run([str(root / "native/airgap_pq/build.sh"), str(out)], check=True)
+    return pq.load_native(str(out))
+
+
+def _backends(native_lib: Any) -> list[Any]:
+    found = [native_lib, pq._PurePython()]
+    with contextlib.suppress(ImportError):
+        found.append(pq._Cryptography())
+    return found
+
+
+def test_every_backend_derives_the_same_identity_keys(native_lib: Any) -> None:
+    """A wrong seed-to-key mapping would change every identity's
+    post-quantum key: all implementations must agree."""
+    for seed in (bytes(32), bytes(range(32)), secrets.token_bytes(32)):
+        publics = {b.name: b.dsa_derive(seed)[0] for b in _backends(native_lib)}
+        assert len(set(publics.values())) == 1, publics.keys()
+
+
+def test_every_backend_accepts_the_others(native_lib: Any) -> None:
+    """Android (native or pure Python) and desktop (cryptography) verify each
+    other's signatures and decapsulate each other's ciphertexts."""
+    backends = _backends(native_lib)
+    for a in backends:
+        public, private = a.dsa_derive(b"\x07" * 32)
+        ek, dk = a.kem_keygen()
+        for b in backends:
+            sig = a.dsa_sign(private, b"m")
+            assert b.dsa_verify(public, b"m", sig), (a.name, b.name)
+            assert not b.dsa_verify(public, b"M", sig), (a.name, b.name)
+            shared, ct = b.kem_encapsulate(ek)
+            assert a.kem_decapsulate(dk, ct) == shared, (a.name, b.name)
+
+
+def test_native_rejects_bad_input(native_lib: Any) -> None:
+    public, private = native_lib.dsa_derive(bytes(32))
+    sig = native_lib.dsa_sign(private, b"m")
+    flipped = bytes([sig[0] ^ 1]) + sig[1:]
+    assert not native_lib.dsa_verify(public, b"m", flipped)
+    other, _ = native_lib.dsa_derive(bytes([1]) * 32)
+    assert not native_lib.dsa_verify(other, b"m", sig)
+    with pytest.raises(ValueError):  # FIPS 203 encapsulation-key check
+        native_lib.kem_encapsulate(b"\xff" * pq.KEM_PUBLIC_SIZE)
+    ek, dk = native_lib.kem_keygen()
+    shared, ct = native_lib.kem_encapsulate(ek)
+    tampered = bytes([ct[0] ^ 1]) + ct[1:]
+    assert native_lib.kem_decapsulate(dk, tampered) != shared  # implicit rejection
+
+
+def test_handshake_over_the_native_backend(
+    native_lib: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The whole hybrid handshake, as an Android phone runs it, against a
+    desktop identity."""
+    desktop = Identity.generate("desktop", "tcp")
+    monkeypatch.setattr(pq, "_backend", native_lib)
+    phone = Identity.generate("phone", "tcp")
+    assert phone.pq._backend is native_lib
+    for a, b in ((phone, desktop), (desktop, phone)):
+        a_keys, b_keys = handshake(a, b)
+        assert CryptoBox(b_keys).decrypt(CryptoBox(a_keys).encrypt(b"hi")) == b"hi"
+
+
+def test_a_broken_native_library_is_not_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A library that derives other keys than FIPS 204 fails the self-test,
+    and the app falls back to pure Python rather than change identities."""
+
+    class Wrong(pq._PurePython):
+        def dsa_derive(self, seed: bytes) -> tuple[bytes, Any]:
+            return super().dsa_derive(bytes(32))
+
+    with pytest.raises(ValueError, match="FIPS 204"):
+        pq._self_test(Wrong())
+    monkeypatch.setattr(pq, "_Cryptography", _no_cryptography)
+    monkeypatch.setattr(pq, "load_native", _missing_library)
+    assert pq._choose().name == "pure-python"
+
+
+def _no_cryptography() -> Any:
+    raise ImportError("cryptography 42")
+
+
+def _missing_library(path: str | None = None) -> Any:
+    raise OSError("libairgap_pq.so: not found")
 
 
 def test_old_identity_gets_a_post_quantum_key(tmp_path: Path) -> None:
@@ -155,12 +236,17 @@ async def test_changed_post_quantum_key_is_refused(tmp_path: Path) -> None:
         await b.stop()
 
 
-def test_the_backend_in_use_is_named(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+def test_the_backend_in_use_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
     """The log and Settings say which implementation signs and encapsulates,
     and whether it runs in constant time (the pure-Python one doesn't)."""
-    from airgap.core.protocol import pq
-
     assert "constant-time" in pq.backend_description()
-    monkeypatch.setattr(pq, "_NATIVE", False)
+    monkeypatch.setattr(pq, "_backend", pq._PurePython())
     assert "not constant-time" in pq.backend_description()
     assert pq.backend_name() == "pure-python"
+
+
+def test_the_native_backend_is_named(native_lib: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pq, "_backend", native_lib)
+    assert pq.backend_name() == "native"
+    assert "mldsa-native" in pq.backend_description()
+    assert "not constant-time" not in pq.backend_description()
