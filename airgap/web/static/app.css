@@ -1136,7 +1136,7 @@ body {
   z-index: 30;
 }
 .mobile-layout.android-app #media-lightbox.open {
-  z-index: 40;
+  z-index: 480; /* (above the media window: it opens from there too) */
   padding: 0;
   align-items: stretch;
 }
@@ -2313,6 +2313,11 @@ mark.search-hit.current { background: #f5a623; color: #0c0e14; }
 .media-file-info small { color: var(--text-muted); font-size: 0.74rem; }
 .media-empty { color: var(--text-muted); text-align: center; padding: 2rem 0; }
 #media-lightbox { z-index: 480; } /* (opens over the media window) */
+.android-app #media-close { display: none; } /* (the back gesture closes it) */
+/* The press-and-hold menu, and Info from it, open over the media window. */
+.msg-sheet.over-media { z-index: 485; }
+#msg-info-modal { z-index: 486; }
+li.msg-sheet-lift { list-style: none; display: flex; align-items: center; gap: 0.6rem; padding: 0.5rem 0.6rem; border-radius: 8px; background: var(--bg-elevated); }
 
 /* A shared screen: shown whole (not cropped), and pinch-to-zoom on a phone */
 .call-overlay.remote-screen .call-remote-video { object-fit: contain; background: #000; touch-action: none; transform-origin: center center; }

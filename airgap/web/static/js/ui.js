@@ -72,6 +72,7 @@ export function setAndroidView(view, { skipHistory = false } = {}) {
 // [element id, close function].
 export const BACK_CLOSERS = [
   ["media-lightbox", () => closeMediaLightbox()],
+  ["media-modal", () => closeModal($("#media-modal"))],
   ["folder-modal", () => closeModal($("#folder-modal"))],
   ["edit-contact-modal", () => closeEditContact()],
   ["pair-modal", () => closePairModal()],

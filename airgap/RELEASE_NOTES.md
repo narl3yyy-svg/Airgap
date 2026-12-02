@@ -1,5 +1,30 @@
 # Airgap Release Notes
 
+## v0.18.9 (2026-12-02)
+
+### All media in a chat
+- **Phone: tapping a photo or video opens it.** It opened behind the media
+  window, so nothing seemed to happen.
+- **Press and hold** a photo, video or file (phone), or **right-click** it
+  (desktop): *Copy*, *Save*, *Info* and *Delete*, like in the chat. Deleting
+  updates the window straight away.
+- **Phone: the back gesture closes the media window** (it has no ✕ there
+  any more), and a photo opened from it first.
+
+### Copy a picture
+- *Copy* on a photo, in the chat or in the media window, puts the picture
+  itself on the clipboard to paste into another app. On a phone the
+  clipboard is marked as private (Android 13+) and holds only the one
+  picture you copied last.
+
+### Desktop
+- **Linux (KDE Plasma, GNOME on Wayland): minimizing puts Airgap in the
+  tray**, like on Windows. A native Wayland window isn't told when it's
+  minimized, so Airgap now runs as an X11 window there (it starts itself
+  again with that setting, in a split second). Screen sharing still uses
+  the system's picker. To keep a native Wayland window, start it with
+  `AIRGAP_NATIVE_WAYLAND=1`.
+
 ## v0.18.8 (2026-12-02)
 
 ### Security

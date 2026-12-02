@@ -1036,6 +1036,46 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Copy a chat picture to the clipboard. The clipboard holds a link, not the
+     * picture: a copy in this app's cache, shared through its FileProvider with
+     * the app it's pasted into (read-only, for that paste). The previous copy
+     * is deleted each time.
+     */
+    fun copyTransferImage(transferId: String): Boolean {
+        val info = try {
+            JSONObject(
+                Python.getInstance().getModule("airgap.app")
+                    .callAttr("android_transfer_file", transferId).toString()
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Picture lookup failed", e)
+            return false
+        }
+        if (info.has("error") || !info.optString("mime").startsWith("image/")) return false
+        return try {
+            val dir = java.io.File(cacheDir, "clipboard").apply { mkdirs() }
+            dir.listFiles()?.forEach { it.delete() }
+            val ext = info.optString("filename").substringAfterLast('.', "")
+                .filter { it.isLetterOrDigit() }.take(8).ifEmpty { "jpg" }
+            val copy = java.io.File(dir, "picture.$ext")
+            java.io.File(info.getString("path")).copyTo(copy, overwrite = true)
+            val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.clipboard", copy)
+            val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            val clip = android.content.ClipData.newUri(contentResolver, "Airgap", uri)
+            if (Build.VERSION.SDK_INT >= 33) {
+                clip.description.extras = android.os.PersistableBundle().apply {
+                    putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+            cm.setPrimaryClip(clip)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Copy picture failed", e)
+            false
+        }
+    }
+
     fun copyText(text: String): Boolean = try {
         val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
         val clip = android.content.ClipData.newPlainText("Airgap", text)

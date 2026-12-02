@@ -1,5 +1,6 @@
 /* Airgap Chat UI: The folder picker and remaining wiring. (Split from app.js; see main.js for the load order.) */
-import { $, ask, closeModal, escapeHtml, openModal, setupModalClose, state, writeClipboard } from "./core.js";
+import { $, ask, closeModal, escapeHtml, onLongPress, openModal, setupModalClose, state, writeClipboard } from "./core.js";
+import { openMessageSheet } from "./messages.js";
 import { apiDelete, apiGet, apiPatch, apiPost, fetchStatus, loadUnreadState, safeFetch, toast } from "./api.js";
 import { loadPeers } from "./ws.js";
 import { copyMyOnion, newTorAddress } from "./peers.js";
@@ -382,6 +383,18 @@ export function wire() {
   $("#media-close")?.addEventListener("click", () => closeModal($("#media-modal")));
   setupModalClose($("#media-modal"), () => closeModal($("#media-modal")));
   document.querySelectorAll('input[name="media-tab"]').forEach((r) => r.addEventListener("change", renderMediaGallery));
+  // Press and hold (phone) or right-click (desktop) a photo, video or file:
+  // the same menu as in the chat (Save, Copy, Info, Delete).
+  const mediaBody = $("#media-body");
+  if (mediaBody) {
+    onLongPress(mediaBody, (ev) => {
+      const item = ev.target.closest?.("[data-msg-id]");
+      if (item && mediaBody.contains(item)) openMessageSheet(item.dataset.msgId, item, { fromMedia: true });
+    });
+  }
+  document.addEventListener("airgap:messages-deleted", () => {
+    if ($("#media-modal")?.classList.contains("open")) renderMediaGallery();
+  });
   $("#media-body")?.addEventListener("click", (e) => {
     const save = e.target.closest("[data-save-transfer]");
     if (save) {

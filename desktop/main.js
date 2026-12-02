@@ -1,4 +1,4 @@
-// Airgap desktop app (Windows, macOS): runs the Airgap node (bundled Python
+// Airgap desktop app (Windows, macOS, Linux): runs the Airgap node (bundled Python
 // and Tor) in the background, shows its page in a window, and keeps it
 // running in the system tray / menu bar when the window is closed.
 //
@@ -14,6 +14,24 @@ const { spawn } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+
+// Linux on Wayland (KDE Plasma, GNOME): run as an X11 window (XWayland).
+// A native Wayland window isn't told when the desktop minimizes it, so
+// minimizing couldn't put Airgap in the tray: it stayed on the taskbar.
+// Electron reads the switch only from the command line, so the app starts
+// itself again with it (once, in a split second). Screen sharing still goes
+// through the system's picker. AIRGAP_NATIVE_WAYLAND=1 keeps a Wayland window.
+if (process.platform === "linux"
+    && (process.env.XDG_SESSION_TYPE === "wayland" || !!process.env.WAYLAND_DISPLAY)
+    && !!process.env.DISPLAY  // (XWayland is there)
+    && process.env.AIRGAP_NATIVE_WAYLAND !== "1"
+    && process.env.AIRGAP_X11_RELAUNCH !== "1"
+    && !process.argv.some((a) => a.startsWith("--ozone-platform"))) {
+  process.env.AIRGAP_X11_RELAUNCH = "1";
+  app.relaunch({ args: [...process.argv.slice(1), "--ozone-platform=x11"] });
+  app.exit(0);
+  return;  // (nothing else in this copy: not even the single-instance lock)
+}
 
 const APP_ID = "com.airgap.desktop";
 const READY_PREFIX = "AIRGAP-DESKTOP ";

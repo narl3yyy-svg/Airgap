@@ -95,5 +95,15 @@
             android:name=".AirgapService"
             android:exported="false"
             android:foregroundServiceType="dataSync|microphone|camera" />
+        <!-- Copy a picture: the clipboard links to one file in cache/clipboard/. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.clipboard"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/clipboard_paths" />
+        </provider>
     </application>
 </manifest>

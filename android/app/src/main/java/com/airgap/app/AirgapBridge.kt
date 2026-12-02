@@ -146,6 +146,11 @@ class AirgapBridge(private val activity: MainActivity) {
         activity.runOnUiThread { activity.shareText(title, text) }
     }
 
+    /** Copy a picture from a chat to the phone's clipboard, to paste into another app. */
+    @JavascriptInterface
+    fun copyTransferImage(transferId: String): Boolean =
+        activity.isTrustedPage && activity.copyTransferImage(transferId)
+
     /** Copy text to the phone's clipboard (the WebView often refuses the web clipboard). */
     @JavascriptInterface
     fun copyText(text: String): Boolean {

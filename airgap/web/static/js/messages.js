@@ -26,7 +26,7 @@ export function closeMessageSheet() {
   sheet.querySelector(".msg-sheet-lift")?.remove();
 }
 
-export function openMessageSheet(id, anchor) {
+export function openMessageSheet(id, anchor, { fromMedia = false } = {}) {
   const m = messageById(id);
   if (!m) return;
   blurComposer();
@@ -35,10 +35,12 @@ export function openMessageSheet(id, anchor) {
   const live = file ? mergeTransferMeta(m.metadata?.transfer_id || "", m.metadata || {}) : null;
   const items = [
     !file && { action: "copy", label: "Copy", icon: ICON_COPY },
+    file && live?.state === "complete" && mediaMsgType(m) === "image"
+      && { action: "copy-image", label: "Copy", icon: ICON_COPY },
     file && live?.state === "complete" && { action: "save", label: "Save", icon: ICON_SAVE },
     file && albumSaveable(id).length > 1
       && { action: "save-all", label: `Save all (${albumSaveable(id).length})`, icon: ICON_SAVE },
-    { action: "select", label: "Select", icon: ICON_SELECT },
+    !fromMedia && { action: "select", label: "Select", icon: ICON_SELECT },
     { action: "info", label: "Info", icon: ICON_INFO },
     { action: "delete", label: "Delete", icon: ICON_TRASH, danger: true },
   ].filter(Boolean);
@@ -58,6 +60,7 @@ export function openMessageSheet(id, anchor) {
     top: `${rect.top}px`, left: `${rect.left}px`, width: `${rect.width}px`, height: `${rect.height}px`,
   });
   sheet.insertBefore(lift, menu);
+  sheet.classList.toggle("over-media", fromMedia);
   sheet.classList.remove("hidden");
   sheet.setAttribute("aria-hidden", "false");
   // Next to the message, like Signal: below it if there's room, else above.
@@ -80,6 +83,8 @@ export async function runMessageAction(action, id) {
   if (!m) return;
   if (action === "copy") {
     copyMessageText(m.text || "");
+  } else if (action === "copy-image") {
+    copyImage(m.metadata?.transfer_id || "");
   } else if (action === "save") {
     const tid = m.metadata?.transfer_id || "";
     const url = `/api/transfers/${encodeURIComponent(tid)}/file?download=1`;
@@ -92,6 +97,37 @@ export async function runMessageAction(action, id) {
     showMessageInfo(m);
   } else if (action === "delete") {
     await deleteMessages([id]);
+  }
+}
+
+/** Copy a received or sent picture to the clipboard (to paste into another
+ *  app). Android: the app shares a private copy through the clipboard. */
+export async function copyImage(tid) {
+  if (!tid) return;
+  const bridge = window.AirgapAndroid;
+  if (typeof bridge?.copyTransferImage === "function") {
+    const ok = bridge.copyTransferImage(tid);
+    toast(ok ? "Picture copied" : "Could not copy the picture", ok ? undefined : "error");
+    return;
+  }
+  try {
+    const res = await fetch(`/api/transfers/${encodeURIComponent(tid)}/file?v=complete`);
+    if (!res.ok) throw new Error(String(res.status));
+    let blob = await res.blob();
+    if (blob.type !== "image/png") {
+      // The clipboard takes PNG everywhere: redraw other formats.
+      const bitmap = await createImageBitmap(blob);
+      const canvas = document.createElement("canvas");
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext("2d").drawImage(bitmap, 0, 0);
+      bitmap.close?.();
+      blob = await new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("png"))), "image/png"));
+    }
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    toast("Picture copied");
+  } catch (_) {
+    toast("Could not copy the picture", "error");
   }
 }
 
@@ -110,6 +146,7 @@ export async function deleteMessages(ids) {
   stopSelecting(false);
   state.messageCache = state.messageCache.filter((m) => !gone.has(m.id));
   renderMessages(state.messageCache, { preserveScroll: true });
+  document.dispatchEvent(new CustomEvent("airgap:messages-deleted"));
   toast(ids.length === 1 ? "Message deleted" : `${data?.deleted ?? ids.length} messages deleted`);
 }
 

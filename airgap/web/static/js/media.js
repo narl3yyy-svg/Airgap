@@ -16,7 +16,7 @@ export function chatMediaItems() {
       const tid = m.metadata.transfer_id;
       const live = mergeTransferMeta(tid, m.metadata || {});
       return {
-        tid, kind: mediaMsgType(m), at: m.timestamp, out: !!state.myHashes
+        id: m.id, tid, kind: mediaMsgType(m), at: m.timestamp, out: !!state.myHashes
           && Object.values(state.myHashes).includes(m.sender_hash),
         name: live.filename || m.metadata.filename || m.text || "file",
         size: live.size || 0, done: live.state === "complete" && !live.unpacked_to,
@@ -39,7 +39,7 @@ export function renderMediaGallery() {
   const url = (tid) => `/api/transfers/${encodeURIComponent(tid)}/file`;
   if (tab === "media") {
     body.innerHTML = media.length
-      ? `<div class="media-grid">${media.map((x) => `<button type="button" class="media-cell" data-media-open="${escapeHtml(`${url(x.tid)}?v=complete`)}" data-media-kind="${x.kind}" data-media-name="${escapeHtml(x.name)}" title="${escapeHtml(`${x.name} · ${formatDate(x.at)} ${formatTime(x.at)}`)}">
+      ? `<div class="media-grid">${media.map((x) => `<button type="button" class="media-cell" data-msg-id="${escapeHtml(x.id)}" data-media-open="${escapeHtml(`${url(x.tid)}?v=complete`)}" data-media-kind="${x.kind}" data-media-name="${escapeHtml(x.name)}" title="${escapeHtml(`${x.name} · ${formatDate(x.at)} ${formatTime(x.at)}`)}">
             ${x.kind === "image"
             ? `<img src="${url(x.tid)}?v=complete" alt="${escapeHtml(x.name)}" loading="lazy" />`
             : `<video src="${url(x.tid)}?v=complete#t=0.1" preload="metadata" muted playsinline></video><span class="media-play" aria-hidden="true">▶</span>`}
@@ -47,7 +47,7 @@ export function renderMediaGallery() {
       : '<p class="media-empty">No photos or videos in this chat yet.</p>';
   } else {
     body.innerHTML = files.length
-      ? `<ul class="media-files">${files.map((x) => `<li>
+      ? `<ul class="media-files">${files.map((x) => `<li data-msg-id="${escapeHtml(x.id)}">
             <span class="media-file-icon" aria-hidden="true">${x.folder ? "🗂" : "📄"}</span>
             <span class="media-file-info"><span class="media-file-name">${escapeHtml(x.name)}</span>
               <small>${escapeHtml(`${formatBytes(x.size)} · ${x.out ? "sent" : "received"} ${formatDate(x.at)} ${formatTime(x.at)}`)}</small></span>
