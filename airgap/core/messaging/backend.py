@@ -1505,6 +1505,7 @@ class MessagingBackend(
             d = p.public_dict()
             d["name"] = name
             d["verified"] = self.contact_verified(p.hash_id)
+            d["avatar"] = self.avatars.sha(p.hash_id)  # (picture's fingerprint, "" if none)
             link = self.get_link(p.hash_id)
             d["path"] = "direct" if link and link.handshake_complete else ""
             if link:

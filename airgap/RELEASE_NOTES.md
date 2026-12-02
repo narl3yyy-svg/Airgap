@@ -1,5 +1,39 @@
 # Airgap Release Notes
 
+## v0.18.7 (2026-12-01)
+
+### Profile pictures
+- Set your own picture: click your circle at the top of the sidebar, or
+  *Settings → General → Profile picture*. It's cropped to a square and made
+  small (a fresh image: none of the photo's metadata, like where it was
+  taken). Only your trusted contacts get it, inside the encrypted connection;
+  they see it instead of your initials. Never sent over a serial radio.
+
+### All media in a chat
+- The new picture button at the top of a chat shows every photo and video
+  sent in it (a grid; tap to view) and every file (with *Save*).
+
+### Searching a chat
+- The chat now jumps to the match as you type (it could stay where it was).
+
+### Screen sharing
+- **Phone: pinch to zoom** into a screen someone shares (two fingers zoom,
+  one finger moves, double tap goes back). Camera pictures don't zoom.
+- **Mac:** sharing showed only Airgap's own window: macOS needs the *Screen
+  Recording* permission. Airgap now says so and opens the right page of
+  System Settings (turn Airgap on, then quit and reopen Airgap).
+
+### Group calls
+- People in a call only accept a connection from someone the person who
+  started it added (before, a verified contact who knew the call's id could
+  connect).
+
+### Desktop
+- Minimizing the window puts Airgap in the tray, like closing it (Windows,
+  Linux).
+- *Settings → Network*: the Tor program field and the intro text are gone
+  (the app comes with Tor).
+
 ## v0.18.6 (2026-11-30)
 
 ### Group calls

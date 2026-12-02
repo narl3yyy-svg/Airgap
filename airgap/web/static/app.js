@@ -511,9 +511,30 @@
     while (log.children.length > 40) log.lastChild.remove();
   }
 
+  /** A contact's (or your own: "me") profile picture fingerprint, "" if none. */
+  function avatarSha(hashId) {
+    if (hashId === "me" || (hashId && Object.values(state.myHashes || {}).includes(hashId))) {
+      return state.myAvatar || "";
+    }
+    return (state.trusted || []).find((p) => p.hash_id === hashId)?.avatar || "";
+  }
+
+  function avatarUrl(hashId) {
+    const mine = hashId === "me" || Object.values(state.myHashes || {}).includes(hashId);
+    const sha = avatarSha(hashId);
+    return sha ? `/api/avatars/${mine ? "me" : encodeURIComponent(hashId)}?v=${sha.slice(0, 16)}` : "";
+  }
+
+  /** The inside of an avatar circle: their picture, or their initials. */
+  function avatarInner(name, hashId) {
+    const url = avatarUrl(hashId);
+    return url ? `<img class="avatar-img" src="${url}" alt="" loading="lazy" />` : escapeHtml(initials(name));
+  }
+
   function setAvatar(el, name, hashId) {
     if (!el) return;
-    el.textContent = initials(name);
+    el.innerHTML = avatarInner(name, hashId);
+    el.classList.toggle("has-pic", !!avatarUrl(hashId));
     const color = hashColor(hashId || name);
     el.style.background = `${color}22`;
     el.style.color = color;
@@ -814,6 +835,14 @@
             + "haven't verified them yet.\n\nCompare safety numbers with them (in person or on a "
             + "call). Once you've both verified each other, files, calls and synced folders work.",
             { force: true });
+          break;
+        }
+        case "avatar": {
+          // A contact set or removed their picture.
+          const peer = (state.trusted || []).find((p) => p.hash_id === data.hash_id);
+          if (peer) peer.avatar = data.sha || "";
+          renderContacts();
+          if (state.selectedPeer === data.hash_id) setAvatar($("#peer-avatar"), state.selectedName, data.hash_id);
           break;
         }
         case "verify_status": {
@@ -2963,7 +2992,6 @@
     setSelectValue("set-auto-download", String(settings.auto_download_mb ?? 1024));
     setSelectValue("set-auto-download-radio", String(settings.auto_download_radio_mb ?? 1));
     refreshPhonePrivacy();
-    setInputValue("set-tor-path", settings.tor_path || "");
     setCheckbox("set-enable-serial", !!settings.enable_serial);
     loadSerialSettings(settings.serial_port || "", settings.serial_baud || 57600);
     const tzEl = $("#set-timezone");
@@ -3331,6 +3359,8 @@
       }
       renderMyOnion(transportStatus.tor);
       setAvatar($("#me-avatar"), primary.name, primary.hash_id);
+      const prev = $("#set-avatar-preview");
+      if (prev) setAvatar(prev, primary.name, primary.hash_id);
     }
 
     syncLinksFromStatus(data.links || []);
@@ -3403,8 +3433,8 @@
         // A div, not a <button>: the row contains its own Trust/Accept button and
         // nested buttons are invalid HTML (the browser hoists them out of the row).
         return `<div class="contact${active}" role="button" tabindex="0" data-hash="${p.hash_id}" data-name="${escapeHtml(p.name)}">
-          <div class="avatar" style="background:${hashColor(p.hash_id)}22;color:${hashColor(p.hash_id)};border-color:${hashColor(p.hash_id)}44">
-            ${escapeHtml(initials(p.name))}
+          <div class="avatar${avatarUrl(p.hash_id) ? " has-pic" : ""}" style="background:${hashColor(p.hash_id)}22;color:${hashColor(p.hash_id)};border-color:${hashColor(p.hash_id)}44">
+            ${avatarInner(p.name, p.hash_id)}
           </div>
           <div class="contact-info">
             <div class="contact-name">${escapeHtml(p.name)}${p.metadata?.contact_request ? '<span class="contact-request-tag">wants to chat</span>' : ""}${p.blocked ? '<span class="contact-request-tag">blocked</span>' : ""}</div>
@@ -4295,17 +4325,30 @@
     if (!row) return;
     row.classList.add("search-current");
     row.querySelectorAll("mark.search-hit").forEach((m) => m.classList.add("current"));
-    if (scroll) {
-      state.stickBottom = false;  // (new messages don't pull the view away)
-      row.scrollIntoView({ block: "center", behavior: "smooth" });
-    }
+    if (scroll) scrollToHit(row, scroll === "smooth");
+  }
+
+  /** Bring a match to the middle of the chat. While typing it jumps at once
+   *  (a smooth scroll was cut short by the chat redrawing, so the view stayed
+   *  where it was); the arrows scroll smoothly. */
+  function scrollToHit(row, smooth) {
+    state.stickBottom = false;  // (new messages don't pull the view away)
+    const box = $("#messages");
+    if (!box) return;
+    const go = () => {
+      const top = row.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+      box.scrollTo({ top: Math.max(0, top - box.clientHeight / 2 + row.offsetHeight / 2),
+        behavior: smooth ? "smooth" : "auto" });
+    };
+    go();
+    requestAnimationFrame(go);  // (again once images above it have their size)
   }
 
   function stepChatSearch(delta) {
     const total = chatSearch.hits.length;
     if (!total) return;
     chatSearch.index = (chatSearch.index + delta + total) % total;
-    showSearchHit(true);
+    showSearchHit("smooth");
   }
 
   function setupChatSearch() {
@@ -5199,6 +5242,63 @@
     saveTransferFile(decodeURIComponent(tid), href, link.getAttribute("download") || "");
   });
 
+  /* ── All media in the open chat: photos and videos in a grid, files in a
+   * list, newest first. Only what has fully arrived (or was sent). */
+  function chatMediaItems() {
+    return (state.messageCache || []).filter((m) => isFileMessage(m) && m.metadata?.transfer_id)
+      .map((m) => {
+        const tid = m.metadata.transfer_id;
+        const live = mergeTransferMeta(tid, m.metadata || {});
+        return {
+          tid, kind: mediaMsgType(m), at: m.timestamp, out: !!state.myHashes
+            && Object.values(state.myHashes).includes(m.sender_hash),
+          name: live.filename || m.metadata.filename || m.text || "file",
+          size: live.size || 0, done: live.state === "complete" && !live.unpacked_to,
+          folder: !!(m.metadata.is_folder_zip || live.is_folder_lode),
+        };
+      })
+      .filter((x) => x.done)
+      .sort((a, b) => b.at - a.at);
+  }
+
+  function renderMediaGallery() {
+    const body = $("#media-body");
+    if (!body) return;
+    const tab = document.querySelector('input[name="media-tab"]:checked')?.value || "media";
+    const items = chatMediaItems();
+    const media = items.filter((x) => x.kind === "image" || x.kind === "video");
+    const files = items.filter((x) => x.kind !== "image" && x.kind !== "video");
+    $("#media-tab-media").textContent = `Photos & videos (${media.length})`;
+    $("#media-tab-files").textContent = `Files (${files.length})`;
+    const url = (tid) => `/api/transfers/${encodeURIComponent(tid)}/file`;
+    if (tab === "media") {
+      body.innerHTML = media.length
+        ? `<div class="media-grid">${media.map((x) => `<button type="button" class="media-cell" data-media-open="${escapeHtml(`${url(x.tid)}?v=complete`)}" data-media-kind="${x.kind}" data-media-name="${escapeHtml(x.name)}" title="${escapeHtml(`${x.name} · ${formatDate(x.at)} ${formatTime(x.at)}`)}">
+            ${x.kind === "image"
+              ? `<img src="${url(x.tid)}?v=complete" alt="${escapeHtml(x.name)}" loading="lazy" />`
+              : `<video src="${url(x.tid)}?v=complete#t=0.1" preload="metadata" muted playsinline></video><span class="media-play" aria-hidden="true">▶</span>`}
+          </button>`).join("")}</div>`
+        : '<p class="media-empty">No photos or videos in this chat yet.</p>';
+    } else {
+      body.innerHTML = files.length
+        ? `<ul class="media-files">${files.map((x) => `<li>
+            <span class="media-file-icon" aria-hidden="true">${x.folder ? "🗂" : "📄"}</span>
+            <span class="media-file-info"><span class="media-file-name">${escapeHtml(x.name)}</span>
+              <small>${escapeHtml(`${formatBytes(x.size)} · ${x.out ? "sent" : "received"} ${formatDate(x.at)} ${formatTime(x.at)}`)}</small></span>
+            <a class="action-btn small" href="${url(x.tid)}?download=1" download="${escapeHtml(x.name)}" data-save-transfer="${escapeHtml(x.tid)}">Save</a>
+          </li>`).join("")}</ul>`
+        : '<p class="media-empty">No files in this chat yet.</p>';
+    }
+  }
+
+  function openMediaGallery() {
+    if (!state.selectedPeer) return;
+    const title = $("#media-title");
+    if (title) title.textContent = `Media with ${state.selectedName || "this chat"}`;
+    renderMediaGallery();
+    openModal($("#media-modal"));
+  }
+
   function openMediaLightbox(url, kind, filename) {
     blurComposer();
     const modal = $("#media-lightbox");
@@ -5689,6 +5789,92 @@
       : null),
   };
 
+  /* ── Your profile picture ──
+   * Shrunk here to 256×256 (cropped to a square), so it stays small; only
+   * your trusted contacts get it, inside the encrypted connection. */
+  async function loadMyAvatar() {
+    const { ok, data } = await apiGet("/api/avatars/me/info", { fallback: {} });
+    if (ok) state.myAvatar = data?.sha || "";
+    refreshMyAvatar();
+  }
+
+  function refreshMyAvatar() {
+    const name = $("#me-name")?.textContent || "";
+    const me = Object.values(state.myHashes || {})[0] || "me";
+    setAvatar($("#me-avatar"), name, me);
+    $("#set-avatar-remove")?.classList.toggle("hidden", !state.myAvatar);
+    const prev = $("#set-avatar-preview");
+    if (prev) setAvatar(prev, name, me);
+  }
+
+  function shrinkToSquare(file, size = 256) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      const url = URL.createObjectURL(file);
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        const side = Math.min(img.naturalWidth, img.naturalHeight);
+        if (!side) { reject(new Error("not a picture")); return; }
+        const canvas = document.createElement("canvas");
+        canvas.width = canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side,
+          0, 0, size, size);
+        // (A fresh JPEG: none of the original's metadata, like where it was taken.)
+        let q = 0.88;
+        let out = canvas.toDataURL("image/jpeg", q);
+        while (out.length > 80_000 && q > 0.4) { q -= 0.12; out = canvas.toDataURL("image/jpeg", q); }
+        resolve(out.split(",")[1]);
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("not a picture")); };
+      img.src = url;
+    });
+  }
+
+  async function setMyAvatar(file) {
+    if (!file) return;
+    let data;
+    try {
+      data = await shrinkToSquare(file);
+    } catch (_) {
+      toast("That file isn't a picture this device can open", "error");
+      return;
+    }
+    const { ok, data: res } = await apiPost("/api/avatars/me", { data }, { silent: true });
+    if (!ok) {
+      toast(res?.error || "Couldn't set the picture", "error");
+      return;
+    }
+    state.myAvatar = res.sha || "";
+    refreshMyAvatar();
+    toast("Profile picture set: your trusted contacts see it");
+  }
+
+  async function removeMyAvatar() {
+    if (!(await ask("Remove your profile picture?\n\nYour contacts see your initials again.", { ok: "Remove", danger: true }))) return;
+    const { ok } = await apiDelete("/api/avatars/me");
+    if (!ok) return;
+    state.myAvatar = "";
+    refreshMyAvatar();
+  }
+
+  const avatarInput = document.createElement("input");
+  avatarInput.type = "file";
+  avatarInput.accept = "image/*";
+  avatarInput.className = "hidden";
+  document.body.appendChild(avatarInput);
+  avatarInput.addEventListener("change", () => {
+    const file = avatarInput.files?.[0];
+    avatarInput.value = "";
+    setMyAvatar(file);
+  });
+  const pickAvatar = () => avatarInput.click();
+  $("#me-avatar")?.addEventListener("click", pickAvatar);
+  $("#me-avatar")?.setAttribute("title", "Your profile picture (only your trusted contacts see it): click to change");
+  $("#set-avatar-choose")?.addEventListener("click", pickAvatar);
+  $("#set-avatar-remove")?.addEventListener("click", removeMyAvatar);
+  setTimeout(loadMyAvatar, 800);
+
   $("#btn-add-contact")?.addEventListener("click", openAddContactModal);
   $("#find-ip-btn")?.addEventListener("click", findByIp);
   $("#find-ip-input")?.addEventListener("keydown", (e) => {
@@ -5894,7 +6080,6 @@
       shrink_photos: $("#set-shrink-photos")?.checked || false,
       auto_download_mb: parseInt($("#set-auto-download")?.value || "1024", 10),
       auto_download_radio_mb: parseInt($("#set-auto-download-radio")?.value || "1", 10),
-      tor_path: ($("#set-tor-path")?.value || "").trim(),
       handshake_protocol: "identity",
       enable_serial: $("#set-enable-serial")?.checked || false,
       serial_port: $("#set-serial-port")?.value || "",
@@ -6262,6 +6447,21 @@
       `</p>` +
       (tips ? `<ul>${tips}</ul>` : "");
   }
+  $("#btn-chat-media")?.addEventListener("click", openMediaGallery);
+  $("#media-close")?.addEventListener("click", () => closeModal($("#media-modal")));
+  setupModalClose($("#media-modal"), () => closeModal($("#media-modal")));
+  document.querySelectorAll('input[name="media-tab"]').forEach((r) => r.addEventListener("change", renderMediaGallery));
+  $("#media-body")?.addEventListener("click", (e) => {
+    const save = e.target.closest("[data-save-transfer]");
+    if (save) {
+      e.preventDefault();
+      saveTransferFile(save.dataset.saveTransfer, save.getAttribute("href"), save.getAttribute("download") || "file");
+      return;
+    }
+    const cell = e.target.closest("[data-media-open]");
+    if (!cell) return;
+    openMediaLightbox(cell.dataset.mediaOpen, cell.dataset.mediaKind, cell.dataset.mediaName);
+  });
   $("#media-lightbox-close")?.addEventListener("click", closeMediaLightbox);
   setupModalClose($("#media-lightbox"), closeMediaLightbox);
   $("#media-zoom-in")?.addEventListener("click", () => setMediaZoom(0.25));

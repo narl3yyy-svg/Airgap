@@ -530,6 +530,7 @@ class ConnectMixin:
             await self.send_rendezvous(remote_hash)
         if self.is_trusted(remote_hash):
             await self.send_verify_status(remote_hash)
+            await self.send_avatar_hint(remote_hash)
             await self.sync_link_up(remote_hash)
         await self.sync_groups_with(remote_hash)
         if self.is_trusted(remote_hash):

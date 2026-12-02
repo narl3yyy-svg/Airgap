@@ -36,7 +36,9 @@ on the device is encrypted too.
 </table>
 
 > [!NOTE]
-> **Version 0.18.6.** **Group calls**: add verified contacts to a call (up to
+> **Version 0.18.7.** Profile pictures (only your contacts see them), *All media*
+> in each chat, pinch to zoom into a shared screen on the phone, search that
+> jumps as you type. Since 0.18.6: **group calls**: add verified contacts to a call (up to
 > 6 people), and whoever started it can remove someone for a while. On the
 > desktop the call floats outside Airgap (drag and resize it), and clicking
 > your own picture shares a screen. Calls and screen sharing work on a
@@ -63,11 +65,11 @@ Get the latest version from **[GitHub Releases](https://github.com/narl3yyy-svg/
 
 | Platform | Download | Requirements |
 |:--|:--|:--|
-| <img src="https://img.shields.io/badge/-Windows-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows" /> | `Airgap-0.18.6-windows-x64-setup.exe` | Windows 10/11, x64 |
-| <img src="https://img.shields.io/badge/-macOS-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" /> | `Airgap-0.18.6-macos-arm64.dmg` | macOS 12+, Apple silicon (M1 and newer) |
-| <img src="https://img.shields.io/badge/-Android-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" /> | `Airgap-0.18.6.apk` | Android 8+ |
-| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.6-linux-amd64.deb` | Ubuntu 22.04+ / Kubuntu / Debian 12+, x64 ([install](#desktop-app-linux-ubuntu--kubuntu--debian-x64)) |
-| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.6-source.zip` | Python 3.12+ ([from source](#installation)) |
+| <img src="https://img.shields.io/badge/-Windows-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows" /> | `Airgap-0.18.7-windows-x64-setup.exe` | Windows 10/11, x64 |
+| <img src="https://img.shields.io/badge/-macOS-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS" /> | `Airgap-0.18.7-macos-arm64.dmg` | macOS 12+, Apple silicon (M1 and newer) |
+| <img src="https://img.shields.io/badge/-Android-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android" /> | `Airgap-0.18.7.apk` | Android 8+ |
+| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.7-linux-amd64.deb` | Ubuntu 22.04+ / Kubuntu / Debian 12+, x64 ([install](#desktop-app-linux-ubuntu--kubuntu--debian-x64)) |
+| <img src="https://img.shields.io/badge/-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" /> | `Airgap-0.18.7-source.zip` | Python 3.12+ ([from source](#installation)) |
 
 Python and Tor are built into the Windows, macOS, Linux (.deb) and Android apps: nothing else to install.
 
@@ -556,6 +558,14 @@ A pairing code is a signed contact card (hash ID, public keys, name, and every a
 
 **Verified contacts.** The shield next to a contact's name shows whether you checked their keys: filled with a tick when verified. Pairing **in person** (QR scan or NFC tap) verifies both phones automatically. For a contact added another way, tap the shield: scan the code on their phone, or compare the 60-digit **safety number** in person or on a call and tap *The numbers match*. **Both of you** verify: files, calls, shares and synced folders need the receiving side to have verified the sender. When you verify someone, their Airgap tells them and offers to verify you back in one tap; before you send a file to someone who hasn't verified you yet, Airgap says so and offers to compare numbers now, and a refused file shows why in the chat with a *Verify now* button. The number covers both identity keys, including the post-quantum one, and is the same on both phones. Details in [SECURITY.md](SECURITY.md#verified-contacts).
 
+### Profile picture and media
+
+**Profile picture:** click your circle at the top of the sidebar (or *Settings → General → Profile picture*). The app crops it to a square, makes it small and saves a fresh copy without the photo's metadata. Only your trusted contacts get it, inside the encrypted connection, and they see it instead of your initials. It's never sent over a serial radio, and *Remove* takes it back.
+
+**All media:** the picture button at the top of a chat lists every photo and video sent in it (a grid: tap to view) and every file (with *Save*).
+
+**Search:** the magnifier (or Ctrl+F) finds text in the chat and jumps to it as you type; Enter goes to older matches, Shift+Enter to newer ones.
+
 ### Editing contacts
 
 Tap the contact's name at the top of a chat, the **⋮** next to a contact, or long-press it → *Edit contact*. You can rename them (only you see the name), set their LAN/VPN address and port, verify them, block/unblock and delete.
@@ -578,6 +588,10 @@ Tap the contact's name at the top of a chat, the **⋮** next to a contact, or l
 - **Restore**: on the new device tap *Restore from backup…* (also offered on the first-run screen), pick the file, enter the password. Airgap replaces its identity, contacts and chats with the backup's and restarts; your contacts see the same you. Use a restored identity on one device only.
 
 ### Calls
+
+**Pinch to zoom (phone).** When someone shares their screen, pinch with two fingers to zoom in (up to 5×), move with one finger, double tap to see the whole screen again. Camera pictures don't zoom.
+
+**Mac.** Sharing your screen needs *System Settings → Privacy & Security → Screen & System Audio Recording → Airgap* turned on (Airgap opens that page the first time); then quit and reopen Airgap. Until then macOS only lets Airgap show its own window.
 
 **Group calls.** In a call, *People* (top left, next to *Chat*) lists who's in it. Whoever started the call can **Add** verified contacts, up to 6 people. Their phone rings showing who's in the call, and once they answer they connect to everyone else. They can also **Remove** someone for 1, 5 or 15 minutes, or until the call ends; that person can't be added back or rejoin until then. Everyone connects to everyone (each pair end-to-end encrypted), so people who aren't each other's verified contacts won't see or hear each other.
 
@@ -840,6 +854,7 @@ Full history: [airgap/RELEASE_NOTES.md](airgap/RELEASE_NOTES.md). Click the vers
 - [x] Synced folders button at the top; *Share folder* removed (send or sync instead); screen sharing on Wayland (0.18.4)
 - [x] Calls and screen sharing without a microphone or camera (0.18.5)
 - [x] Group calls (add people, remove for a while), floating call window on the desktop, click your picture to share a screen (0.18.6)
+- [x] Profile pictures for contacts only, All media per chat, pinch to zoom shared screens, Mac screen-recording permission, minimize to tray (0.18.7)
 
 **Done (v0.17)**
 

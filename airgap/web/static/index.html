@@ -115,6 +115,9 @@
 <button class="icon-btn hidden" id="btn-call-screen" type="button" title="Share your screen (end-to-end encrypted call)" aria-label="Share your screen">
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4M12 13V7M9 10l3-3 3 3"/></svg>
 </button>
+<button class="icon-btn" id="btn-chat-media" type="button" title="All photos, videos and files in this chat" aria-label="All media in this chat">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+</button>
 <button class="icon-btn" id="btn-chat-search" type="button" title="Search this chat (Ctrl+F)" aria-label="Search this chat" aria-expanded="false">
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
 </button>
@@ -179,6 +182,15 @@
 </nav>
 <form id="settings-form" class="settings-window-body">
 <div class="settings-panel active" data-panel="general">
+<div class="field avatar-field">
+<span>Profile picture</span>
+<div class="avatar-row">
+<div class="avatar avatar-preview" id="set-avatar-preview">?</div>
+<button type="button" class="action-btn small" id="set-avatar-choose">Choose picture</button>
+<button type="button" class="action-btn small danger hidden" id="set-avatar-remove">Remove</button>
+</div>
+<small>Only your trusted contacts see it, sent inside the encrypted connection. It's cropped to a square and made small.</small>
+</div>
 <label class="field">
 <span>Display name</span>
 <input type="text" id="set-name" maxlength="64" required />
@@ -250,7 +262,6 @@
 </fieldset>
 </div>
 <div class="settings-panel" data-panel="network">
-<p class="hint">Nothing to set up: Airgap finds the best route to your contacts by itself, with no servers in between. It stays quiet — it only talks to your trusted contacts, and only reaches out across the internet when you send them something or they send you something.</p>
 <fieldset class="net-settings">
 <legend>Over the internet</legend>
 <label class="field checkbox-field">
@@ -281,7 +292,7 @@
 </fieldset>
 <button type="button" class="action-btn" id="btn-network-viz">Network map</button>
 <details class="edit-advanced">
-<summary>More network options (ports, Tor program)</summary>
+<summary>More network options (ports)</summary>
 <label class="field">
 <span>Web UI port (HTTPS)</span>
 <input type="number" id="set-web-port" min="1024" max="65535" />
@@ -296,11 +307,6 @@
 <span>UDP discovery port</span>
 <input type="number" id="set-discovery-port" min="1024" max="65535" />
 <small>Default 7826 — finding devices on the LAN/VPN. Use the same on every device. Restart required.</small>
-</label>
-<label class="field pc-only">
-<span>Tor program (PC only, optional)</span>
-<input type="text" id="set-tor-path" placeholder="Found automatically (Tor Browser, Tor Expert Bundle, tor on PATH) — or paste the path of tor / tor.exe or its folder" spellcheck="false" />
-<small>Full path to tor.exe if it's somewhere unusual, e.g. <code>C:\Tor\tor\tor.exe</code>.</small>
 </label>
 </details>
 </div>
@@ -490,6 +496,19 @@
 </div>
 <div id="media-lightbox-body" class="media-lightbox-body"></div>
 <a class="file-download media-lightbox-download" id="media-lightbox-download" href="#" download>Download</a>
+</div>
+</div>
+<div class="modal-overlay" id="media-modal" aria-hidden="true">
+<div class="modal-card wide media-window" role="dialog" aria-labelledby="media-title">
+<div class="picker-head">
+<h3 id="media-title">Media</h3>
+<button type="button" class="icon-btn small" id="media-close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+</div>
+<div class="segmented media-tabs" role="tablist">
+<label><input type="radio" name="media-tab" value="media" checked /><span id="media-tab-media">Photos &amp; videos</span></label>
+<label><input type="radio" name="media-tab" value="files" /><span id="media-tab-files">Files</span></label>
+</div>
+<div class="media-body" id="media-body"></div>
 </div>
 </div>
 <div class="modal-overlay" id="group-modal" aria-hidden="true">

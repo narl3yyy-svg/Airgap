@@ -165,6 +165,7 @@ def create_app(node: AirgapNode, *, token: str | None = None) -> web.Application
             "sync_update",
             "refused_unverified",
             "verify_status",
+            "avatar",
         ):
             await broadcast_event(node, kind, data)
         else:

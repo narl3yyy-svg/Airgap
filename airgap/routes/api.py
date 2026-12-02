@@ -763,6 +763,46 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
             return web.json_response({"error": "call relay unavailable"}, status=503)
         return web.json_response(cfg)
 
+    # ── Profile pictures ──
+
+    async def avatar_get(request: web.Request) -> web.Response:
+        from airgap.core.avatars import OWN, image_type
+
+        key = request.match_info.get("who", "")
+        if key != OWN and not (is_valid_hash_id(key) and node.backend.trusted.get(key)):
+            return web.json_response({"error": "unknown contact"}, status=404)
+        data = node.backend.avatars.get(key)
+        if not data:
+            return web.json_response({"error": "no picture"}, status=404)
+        return web.Response(body=data, content_type=image_type(data) or "application/octet-stream",
+                            headers={"Cache-Control": "private, max-age=86400"})
+
+    async def avatar_info(_request: web.Request) -> web.Response:
+        from airgap.core.avatars import OWN
+
+        return web.json_response({"sha": node.backend.avatars.sha(OWN)})
+
+    async def avatar_set(request: web.Request) -> web.Response:
+        import base64 as _b64
+
+        from airgap.core.avatars import OWN
+
+        data = await request.json()
+        try:
+            pic = _b64.b64decode(str(data.get("data", "")), validate=True)
+            sha = node.backend.avatars.put(OWN, pic)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc) or "not a picture"}, status=400)
+        spawn(node.backend.avatar_changed())
+        return web.json_response({"sha": sha})
+
+    async def avatar_clear(_request: web.Request) -> web.Response:
+        from airgap.core.avatars import OWN
+
+        node.backend.avatars.drop(OWN)
+        spawn(node.backend.avatar_changed())
+        return web.json_response({"sha": ""})
+
     async def version_info(_request: web.Request) -> web.Response:
         from airgap.utils.platform import is_android
 
@@ -1290,6 +1330,10 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
     app.router.add_get("/api/release-notes", release_notes)
     app.router.add_post("/api/restart", restart)
     app.router.add_post("/api/relaunch", relaunch)
+    app.router.add_get("/api/avatars/me/info", avatar_info)
+    app.router.add_post("/api/avatars/me", avatar_set)
+    app.router.add_delete("/api/avatars/me", avatar_clear)
+    app.router.add_get("/api/avatars/{who}", avatar_get)
     app.router.add_get("/api/sync", sync_list)
     app.router.add_post("/api/sync", sync_create)
     app.router.add_post("/api/sync/{sync_id}/accept", sync_accept)

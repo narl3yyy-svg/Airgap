@@ -315,7 +315,35 @@ function onWayland() {
     && (process.env.XDG_SESSION_TYPE === "wayland" || !!process.env.WAYLAND_DISPLAY);
 }
 
+/** macOS: sharing the screen needs Screen Recording permission. Without it
+ * macOS only lets an app capture its own windows (you'd only see Airgap). */
+async function macScreenAllowed() {
+  if (process.platform !== "darwin") return true;
+  const status = systemPreferences.getMediaAccessStatus("screen");
+  if (status === "granted") return true;
+  // (Asking for sources once puts Airgap in the Screen Recording list.)
+  try { await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 1, height: 1 } }); } catch (_) { /* ignore */ }
+  const { response } = await dialog.showMessageBox(win && !win.isDestroyed() ? win : undefined, {
+    type: "info",
+    title: "Allow screen sharing",
+    message: "Airgap needs permission to share your screen",
+    detail: "Open System Settings → Privacy & Security → Screen & System Audio Recording, "
+      + "turn on Airgap, then quit Airgap (from the menu bar icon) and open it again.\n\n"
+      + "Until then macOS only lets Airgap show its own window. After installing an Airgap "
+      + "update you may have to turn it off and on again there.",
+    buttons: ["Open System Settings", "Cancel"],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+  });
+  if (response === 0) {
+    shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+  }
+  return false;
+}
+
 async function pickScreen() {
+  if (!(await macScreenAllowed())) return null;
   if (onWayland()) {
     // One request: the portal shows its own list (screens and windows) and
     // returns what was picked. Asking for screens and windows separately
@@ -395,6 +423,13 @@ function createWindow() {
     event.preventDefault(); // keep running in the tray / menu bar
     win.hide();
     remindTray();
+  });
+  // Minimizing goes to the tray too (like closing): not to the taskbar.
+  // (macOS keeps its Dock behaviour: there the window minimizes as usual.)
+  win.on("minimize", (event) => {
+    if (process.platform === "darwin" || quitting) return;
+    event.preventDefault?.();
+    win.hide();
   });
   win.once("ready-to-show", () => {
     if (!startHidden) win.show();

@@ -181,6 +181,9 @@ class PairingMixin:
         # the contact was in front of us, so it doesn't verify them.
         self._pairing_shared: set[str] = set()
         self._verify_tasks: set[asyncio.Task[bool]] = set()
+        from airgap.core.avatars import AvatarStore
+
+        self.avatars = AvatarStore(self.trusted.path.parent / "avatars.json")
         self._load_pairing_tokens()
 
     def _pairing_tokens_path(self: MessagingBackend) -> Path:
@@ -352,6 +355,9 @@ class PairingMixin:
         if data.get("op") == "verified":
             await self._handle_verify_status(link.hash_id, data)
             return
+        if data.get("op") in ("avatar", "avatar_get"):
+            await self._handle_avatar(link, data)
+            return
         token = str(data.get("token", ""))
         expiry = self._pairing_tokens.get(self._token_key(token)) if token else None
         if not token or expiry is None or expiry < time.time():
@@ -515,6 +521,67 @@ class PairingMixin:
             hash_id, MessageType.PAIR,
             {"op": "verified", "verified": self.contact_verified(hash_id)},
         )
+
+    # ── Profile pictures (only with trusted contacts, inside the session) ──
+
+    def _avatar_link_ok(self: MessagingBackend, hash_id: str) -> bool:
+        link = self.get_link(hash_id)
+        # (Never over a serial radio: a few KB/s is for messages.)
+        return bool(link and link.handshake_complete and link.transport != "serial")
+
+    async def send_avatar_hint(self: MessagingBackend, hash_id: str) -> bool:
+        """Tell a contact which picture you have now (its fingerprint, or none)."""
+        if not self.is_trusted(hash_id) or not self._avatar_link_ok(hash_id):
+            return False
+        from airgap.core.avatars import OWN
+
+        return await self._send_control(
+            hash_id, MessageType.PAIR, {"op": "avatar", "sha": self.avatars.sha(OWN)}
+        )
+
+    async def avatar_changed(self: MessagingBackend) -> None:
+        """Your picture was set or removed: every connected contact learns it."""
+        for peer in self.trusted.list_peers():
+            with contextlib.suppress(Exception):
+                await self.send_avatar_hint(peer.hash_id)
+
+    async def _handle_avatar(self: MessagingBackend, link: PeerLink, data: dict[str, Any]) -> None:
+        from airgap.core.avatars import MAX_AVATAR, OWN, check_avatar
+
+        hash_id = link.hash_id
+        peer = self.trusted.get(hash_id)
+        if not peer or peer.blocked or not self._avatar_link_ok(hash_id):
+            return  # (only contacts get or give pictures)
+        if data.get("op") == "avatar_get":
+            own = self.avatars.get(OWN)
+            if own:
+                await self._send_control(hash_id, MessageType.PAIR, {
+                    "op": "avatar", "sha": self.avatars.sha(OWN),
+                    "data": base64.b64encode(own).decode("ascii"),
+                })
+            return
+        sha = str(data.get("sha", ""))
+        changed = False
+        if not sha:
+            changed = self.avatars.drop(hash_id)
+        elif "data" in data:
+            raw = str(data.get("data", ""))
+            if len(raw) > MAX_AVATAR * 4 // 3 + 8:
+                return
+            try:
+                pic = base64.b64decode(raw, validate=True)
+                if check_avatar(pic) != sha:
+                    return
+            except ValueError:
+                return
+            if self.avatars.sha(hash_id) != sha:
+                self.avatars.put(hash_id, pic)
+                changed = True
+        elif len(sha) == 64 and self.avatars.sha(hash_id) != sha:
+            await self._send_control(hash_id, MessageType.PAIR, {"op": "avatar_get"})
+        if changed and self._on_event:
+            await self._on_event({"kind": "avatar", "hash_id": hash_id,
+                                  "sha": self.avatars.sha(hash_id)})
 
     async def _handle_verify_status(
         self: MessagingBackend, hash_id: str, data: dict[str, Any]

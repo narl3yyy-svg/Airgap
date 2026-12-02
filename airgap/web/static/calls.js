@@ -449,7 +449,115 @@
     }
   }
 
+  /* ── Pinch to zoom into a screen someone shares (phone) ──
+   * Two fingers zoom (up to 5×) around the point between them, one finger
+   * moves the zoomed picture, a double tap goes back. Only for a shared
+   * screen: a camera picture stays as it is. */
+  const zoom = { scale: 1, x: 0, y: 0, pointers: new Map(), start: null, lastTap: 0 };
+
+  function applyZoom() {
+    const rv = $("#call-remote-video");
+    if (!rv) return;
+    rv.style.transform = zoom.scale === 1 ? "" : `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`;
+  }
+
+  function resetZoom() {
+    Object.assign(zoom, { scale: 1, x: 0, y: 0, start: null });
+    zoom.pointers.clear();
+    applyZoom();
+  }
+
+  function clampZoom() {
+    const rv = $("#call-remote-video");
+    if (!rv) return;
+    const w = rv.clientWidth;
+    const h = rv.clientHeight;
+    const maxX = (w * (zoom.scale - 1)) / 2;
+    const maxY = (h * (zoom.scale - 1)) / 2;
+    zoom.x = Math.max(-maxX, Math.min(maxX, zoom.x));
+    zoom.y = Math.max(-maxY, Math.min(maxY, zoom.y));
+  }
+
+  function setRemoteScreen(on) {
+    call.remoteScreen = on;
+    $("#call-overlay")?.classList.toggle("remote-screen", on);
+    if (!on) resetZoom();
+  }
+
+  function setupPinchZoom() {
+    const rv = $("#call-remote-video");
+    if (!rv) return;
+    const active = () => call.remoteScreen && !isMini() && call.state !== "idle";
+    const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+    // translate(t) scale(s) about the video's centre c: a point u of the
+    // picture (from its centre) shows at c + t + s·u.
+    const begin = () => {
+      const pts = [...zoom.pointers.values()];
+      const rect = rv.getBoundingClientRect();
+      const c = { x: rect.left + rect.width / 2 - zoom.x, y: rect.top + rect.height / 2 - zoom.y };
+      const mid = pts.length > 1
+        ? { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 } : pts[0];
+      zoom.start = pts.length ? {
+        scale: zoom.scale, x: zoom.x, y: zoom.y, c, mid: { ...mid },
+        dist: pts.length > 1 ? dist(pts[0], pts[1]) : 0,
+      } : null;
+    };
+    rv.addEventListener("pointerdown", (e) => {
+      if (!active() || e.pointerType !== "touch") return;
+      e.stopPropagation();
+      rv.setPointerCapture?.(e.pointerId);
+      zoom.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (zoom.pointers.size === 1) {
+        const now = Date.now();
+        if (now - zoom.lastTap < 300) resetZoom();  // double tap: back to the whole screen
+        zoom.lastTap = now;
+        zoom.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+      begin();
+    });
+    rv.addEventListener("pointermove", (e) => {
+      if (!active() || !zoom.pointers.has(e.pointerId) || !zoom.start) return;
+      e.stopPropagation();
+      zoom.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const pts = [...zoom.pointers.values()];
+      const s0 = zoom.start;
+      if (pts.length > 1 && s0.dist > 0) {
+        const s1 = Math.max(1, Math.min(5, s0.scale * (dist(pts[0], pts[1]) / s0.dist)));
+        const m1 = { x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2 };
+        // The picture point under the fingers at the start stays under them.
+        const ux = (s0.mid.x - s0.c.x - s0.x) / s0.scale;
+        const uy = (s0.mid.y - s0.c.y - s0.y) / s0.scale;
+        zoom.scale = s1;
+        zoom.x = m1.x - s0.c.x - s1 * ux;
+        zoom.y = m1.y - s0.c.y - s1 * uy;
+      } else if (pts.length === 1 && zoom.scale > 1) {
+        zoom.x = s0.x + (pts[0].x - s0.mid.x);
+        zoom.y = s0.y + (pts[0].y - s0.mid.y);
+      }
+      clampZoom();
+      applyZoom();
+    });
+    const end = (e) => {
+      if (!zoom.pointers.delete(e.pointerId)) return;
+      if (zoom.scale <= 1.02) resetZoom();
+      else begin();
+    };
+    rv.addEventListener("pointerup", end);
+    rv.addEventListener("pointercancel", end);
+  }
+
+  /** Tell everyone in the call whether you send your screen (their phone
+   *  then lets them pinch to zoom into it) or your camera. */
+  function announceSharing() {
+    if (!call.id || call.sentSharing === call.sharing) return;
+    call.sentSharing = call.sharing;
+    for (const h of [call.peer, ...legs.keys()].filter(Boolean)) {
+      signal(h, { type: "screen", call_id: call.id, on: !!call.sharing });
+    }
+  }
+
   function showSharing() {
+    announceSharing();
     const ov = $("#call-overlay");
     ov?.classList.toggle("screen-sharing", call.sharing);
     // A voice call shows pictures while one of you shares a screen.
@@ -670,6 +778,8 @@
       try { leg.pc.close(); } catch (_) { /* gone */ }
     }
     legs.clear();
+    for (const held of heldLegs.values()) clearTimeout(held.timer);
+    heldLegs.clear();
     renderTiles();
     $("#call-people")?.classList.add("hidden");
     exitPip();
@@ -680,9 +790,10 @@
       ringTimer: null, muted: false, cameraOff: false, speaker: false,
       startedAt: 0, lostAt: 0, recoverTimer: null, restarting: false, facing: "user", switching: false,
       narrow: false, connectTimer: null, healthTimer: null, recovering: false, latencyTimer: null,
-      sharing: false, remoteVideo: false, host: null, group: null, roster: new Map(), kicked: {},
+      sharing: false, sentSharing: undefined, remoteScreen: false, remoteVideo: false, host: null, group: null, roster: new Map(), kicked: {},
     });
-    $("#call-overlay")?.classList.remove("rear-camera", "screen-sharing");
+    $("#call-overlay")?.classList.remove("rear-camera", "screen-sharing", "remote-screen");
+    resetZoom();
     $("#call-share-screen")?.classList.remove("active");
     routeAudio(false);  // (also ends the Android call notification)
     callScreen(false);
@@ -1191,9 +1302,14 @@
         if (call.narrow) await limitAudioBitrate(call.pc);
         if (call.sharing) await tuneVideoSender(videoSender(), true);
         await flushIce();
+        call.sentSharing = undefined;
+        announceSharing();  // (a call started as a screen share)
         break;
       case "reoffer":
         await onReoffer(sig.sdp);
+        break;
+      case "screen":
+        setRemoteScreen(!!sig.on);
         break;
       case "restart":
         restartIce();
@@ -1382,8 +1498,41 @@
     }
   }
 
-  /** Someone who joined the call connects to you. */
+  // A newcomer connects to everyone as soon as they answer, which can be a
+  // moment before the host's updated list reaches you: their offer waits
+  // for it (a few seconds), then is refused if they aren't on it.
+  const heldLegs = new Map();  // contact hash -> { sig, timer }
+  const LEG_WAIT_MS = 8000;
+
+  /** Is ``hash`` someone the call's host put in the call? */
+  function onRoster(hash) {
+    return !!call.roster?.has(hash) || hash === call.host;
+  }
+
+  function releaseHeldLegs() {
+    for (const [from, held] of [...heldLegs]) {
+      if (!onRoster(from)) continue;
+      clearTimeout(held.timer);
+      heldLegs.delete(from);
+      acceptLeg(from, held.sig);
+    }
+  }
+
+  /** Someone who joined the call connects to you (only people the host added). */
   async function acceptLeg(from, sig) {
+    if (inCall() && sig.call_id === call.id && !onRoster(from) && !kickedUntil(from)) {
+      const old = heldLegs.get(from);
+      if (old) clearTimeout(old.timer);
+      heldLegs.set(from, {
+        sig,
+        timer: setTimeout(() => {
+          if (heldLegs.get(from)?.sig !== sig) return;
+          heldLegs.delete(from);
+          signal(from, { type: "hangup", call_id: sig.call_id, leg: true, reason: "not_in_call" });
+        }, LEG_WAIT_MS),
+      });
+      return;
+    }
     if (!inCall() || sig.call_id !== call.id || kickedUntil(from)
         || people().size + 1 > MAX_PEOPLE || legs.has(from) || from === call.peer) {
       if (!legs.has(from) && from !== call.peer) {
@@ -1507,6 +1656,7 @@
         .map((m) => [String(m.hash), String(m.name || "").slice(0, 64)]));
       call.kicked = sig.kicked && typeof sig.kicked === "object" ? { ...sig.kicked } : {};
       for (const h of [...legs.keys()]) if (kickedUntil(h)) dropLeg(h);
+      releaseHeldLegs();
       renderPeople();
       return true;
     }
@@ -1547,6 +1697,9 @@
         break;
       case "busy":
         dropLeg(from, `${leg.name} is on another call`);
+        break;
+      case "screen":
+        leg.screen = !!sig.on;
         break;
       case "hangup":
         call.roster?.delete(from);
@@ -1689,6 +1842,7 @@
       if (s) startCall(s.hash, s.name, true, { screen: true });
     });
     $("#call-share-screen")?.addEventListener("click", toggleScreen);
+    setupPinchZoom();
     // Your own picture (top right; grey with no camera): click it to share a
     // screen or a window instead, and again to go back.
     $("#call-local-video")?.addEventListener("click", (e) => {
