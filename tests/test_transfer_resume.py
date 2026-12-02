@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
 from pathlib import Path
 
@@ -30,7 +29,10 @@ async def test_transfer_resumes_after_link_drop(
         payload = os.urandom(2 * 1024 * 1024)
         src.write_bytes(payload)
         tid = (await a.send_file(bh, src))["id"]
-        await asyncio.sleep(0.6)
+        # Cut the link once data is flowing (a fixed sleep raced a slow runner).
+        assert await wait_for(
+            lambda: tid in b._transfers and b._transfers[tid].offset > 0, timeout=15
+        )
         link = a.get_link(bh)
         assert link is not None
         await a.tcp_transport.disconnect(link.transport_peer_id)

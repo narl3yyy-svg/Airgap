@@ -79,11 +79,12 @@ async def test_changes_and_deletes_flow_both_ways(synced) -> None:  # type: igno
     (root_b / "hello.txt").write_text("from bob\n")
     await b.sync_now(sid)
     assert await wait_for(lambda: (root_a / "hello.txt").read_text() == "from bob\n", timeout=20)
-    # Nothing changed: a sync round transfers nothing.
-    before = len(a._transfers) + len(b._transfers)
+    # Nothing changed: a sync round starts no transfer. (Compared by id:
+    # finished transfers may be tidied away meanwhile.)
+    before = set(a._transfers) | set(b._transfers)
     await a.sync_now(sid)
     await b.sync_now(sid)
-    assert len(a._transfers) + len(b._transfers) == before
+    assert not (set(a._transfers) | set(b._transfers)) - before
 
 
 async def test_conflicting_edits_keep_both_versions(synced) -> None:  # type: ignore[no-untyped-def]
