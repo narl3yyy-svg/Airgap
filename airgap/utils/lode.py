@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -23,6 +24,9 @@ log = get_logger(__name__)
 
 LODE_OVER = 2 * 1024**3  # folders bigger than this go as .lode (where Lode is)
 LODE_SUFFIX = ".lode"
+KEEP_FREE = 512 * 1024**2  # left free on the disk after unpacking
+_UNITS = {"B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "TiB": 1024**4, "PiB": 1024**5}
+_DATA_LINE = re.compile(r"^Data\s+([0-9.]+)\s*(B|KiB|MiB|GiB|TiB|PiB)\b", re.MULTILINE)
 
 
 class LodeError(Exception):
@@ -43,15 +47,25 @@ def find_lode() -> str | None:
     return None
 
 
-async def _run(*args: str) -> None:
+async def _run(*args: str) -> str:
     proc = await asyncio.create_subprocess_exec(
         *args, stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
-    _out, err = await proc.communicate()
+    out, err = await proc.communicate()
     if proc.returncode != 0:
         tail = (err or b"").decode("utf-8", "replace").strip().splitlines()[-1:] or ["failed"]
         raise LodeError(tail[0][:300])
+    return (out or b"").decode("utf-8", "replace")
+
+
+async def unpacked_size(lode: str, archive: Path) -> int:
+    """How much the archive unpacks to (Lode's own "Data … in the latest view")."""
+    info = await _run(lode, "info", "-q", str(archive))
+    match = _DATA_LINE.search(info)
+    if not match:
+        raise LodeError("couldn't tell how big the archive unpacks to")
+    return int(float(match.group(1)) * _UNITS[match.group(2)])
 
 
 async def create_archive(lode: str, folder: Path, work_dir: Path) -> Path:
@@ -72,7 +86,15 @@ async def create_archive(lode: str, folder: Path, work_dir: Path) -> Path:
 
 async def extract_archive(lode: str, archive: Path, dest_dir: Path) -> list[Path]:
     """Unpack a received .lode into ``dest_dir`` (verified by Lode as it goes).
-    Each top-level item gets a name not in use there. Returns what was made."""
+    Each top-level item gets a name not in use there. Returns what was made.
+
+    A tiny archive can unpack to a huge folder (deduplication and compression:
+    13 KB of zeros can say 300 MB, or much more), so it's unpacked only if
+    that fits on the disk with room to spare; otherwise it stays a .lode."""
+    need = await unpacked_size(lode, archive)
+    free = shutil.disk_usage(dest_dir).free
+    if need + KEEP_FREE > free:
+        raise LodeError(f"it unpacks to {need // 1024**2} MB, more than this disk has free")
     staging = Path(tempfile.mkdtemp(prefix=".airgap-unpack-", dir=str(dest_dir)))
     try:
         await _run(lode, "extract", "-q", str(archive), "-C", str(staging))

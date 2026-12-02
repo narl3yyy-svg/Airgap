@@ -216,3 +216,37 @@ async def test_big_folder_goes_as_lode_and_is_unpacked(tmp_path: Path, monkeypat
     finally:
         await a.stop()
         await b.stop()
+
+
+async def test_a_lode_that_unpacks_bigger_than_the_free_space_stays_packed(
+    tmp_path: Path, monkeypatch  # type: ignore[no-untyped-def]
+) -> None:
+    """A few KB of .lode can unpack to gigabytes (an archive bomb): it's only
+    unpacked if that fits on the disk with room to spare."""
+    import asyncio as _asyncio
+    import collections
+
+    import pytest
+
+    from airgap.utils import lode
+
+    cmd = lode.find_lode()
+    if not cmd:
+        pytest.skip("Lode isn't installed here")
+    src = tmp_path / "Zeros"
+    src.mkdir()
+    (src / "zeros.bin").write_bytes(bytes(64 * 1024 * 1024))
+    archive = await lode.create_archive(cmd, src, tmp_path / "work")
+    assert archive.stat().st_size < 1024 * 1024  # (64 MB of zeros packs tiny)
+    assert await lode.unpacked_size(cmd, archive) >= 64 * 1024 * 1024
+    dest = tmp_path / "in"
+    dest.mkdir()
+    usage = collections.namedtuple("usage", "total used free")
+    monkeypatch.setattr(lode.shutil, "disk_usage", lambda _p: usage(10**9, 10**9, 100 * 1024**2))
+    with pytest.raises(lode.LodeError, match="more than this disk has free"):
+        await lode.extract_archive(cmd, archive, dest)
+    assert list(dest.iterdir()) == []  # (nothing written)
+    monkeypatch.undo()
+    made = await lode.extract_archive(cmd, archive, dest)
+    assert [p.name for p in made] == ["Zeros"]
+    await _asyncio.sleep(0)
