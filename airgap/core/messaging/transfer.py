@@ -55,7 +55,6 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 import zstandard as zstd
 
 from airgap.core.messaging import constants as C
-from airgap.core.messaging.disappear import wire_ttl
 from airgap.core.messaging.models import FileTransfer, TransferState
 from airgap.core.protocol.framing import pack_frame
 from airgap.core.protocol.messages import (
@@ -356,7 +355,6 @@ class TransferMixin:
             if not t.metadata.get("sync")  # sync asks again after a restart
             and (
                 t.state not in TERMINAL or t.metadata.get("reject_unsent")
-                or self._awaits_expiry(t)
             )
         ]
         # Finished files whose message is still in a chat: where each file is,
@@ -378,15 +376,6 @@ class TransferMixin:
                 "version": 1, "transfers": keep[-MAX_JOURNAL:],
                 "history": history[-MAX_JOURNAL_HISTORY:],
             })
-
-    def _awaits_expiry(self: MessagingBackend, transfer: FileTransfer) -> bool:
-        """A received disappearing file: kept in the journal until its timer
-        deletes it, so that also happens after a restart."""
-        return bool(
-            transfer.metadata.get("ttl")
-            and transfer.state == TransferState.COMPLETE
-            and not self._is_outgoing(transfer)
-        )
 
     def restore_transfers(self: MessagingBackend) -> None:
         """Load the transfers that were unfinished when the app stopped: they
@@ -467,9 +456,6 @@ class TransferMixin:
             state=state, offset=max(0, min(offset, size)), created=created, metadata=meta,
         )
         if state in TERMINAL:
-            if self._awaits_expiry(transfer):
-                self._incoming_paths[tid] = path  # deleted when its timer runs out
-                return transfer
             return transfer if meta.get("reject_unsent") else None
         if not outgoing and meta.get("ask"):
             transfer.state = TransferState.OFFERED  # still waits for a tap (no file yet)
@@ -789,8 +775,6 @@ class TransferMixin:
         offer: dict[str, Any] = {
             "transfer_id": transfer.id, "filename": transfer.filename, "size": transfer.size,
         }
-        if transfer.metadata.get("ttl"):
-            offer["ttl"] = int(transfer.metadata["ttl"])
         if transfer.metadata.get("sync"):
             offer["sync"] = transfer.metadata["sync"]
         if transfer.metadata.get("group_id"):
@@ -934,9 +918,6 @@ class TransferMixin:
             transport=link.transport,
             state=TransferState.OFFERED if ask else TransferState.ACCEPTED,
         )
-        ttl = wire_ttl(data)
-        if ttl and sync_meta is None:
-            transfer.metadata["ttl"] = ttl  # the sender's disappearing timer
         if sync_meta is not None:
             transfer.metadata["sync"] = sync_meta
         if sync_meta is None and data.get("folder") == "lode" and filename.endswith(".lode"):

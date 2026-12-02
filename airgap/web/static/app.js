@@ -3712,16 +3712,6 @@
     }
   }
 
-  const ICON_TIMER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/></svg>';
-
-  function disappearIcon(m) {
-    const at = Number(m.metadata?.expires_at || 0);
-    if (!at) return "";
-    const when = new Date(at * 1000).toLocaleString([], {
-      month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
-    });
-    return `<span class="bubble-timer" title="Disappears ${escapeHtml(when)}">${ICON_TIMER}</span>`;
-  }
 
   function onMessagesRemoved(ids) {
     const gone = new Set(ids || []);
@@ -3851,7 +3841,6 @@
       ["Connection", ({ tcp: "Wi-Fi / internet", serial: "Serial radio", udp: "Direct" }[m.transport] || m.transport || "—")],
       live && ["File", `${live.filename || m.text} · ${formatBytes(live.size || 0)}`],
       live && ["Transfer", transferProgressLine(live)],
-      meta.ttl && ["Disappears", "Yes (timer set by the sender)"],
       ["Encryption", "End-to-end (quantum-safe)"],
     ].filter(Boolean);
     const body = $("#msg-info-body");
@@ -4427,7 +4416,6 @@
             ${label}
             <div class="album-grid${album.length % 2 ? " odd" : ""}">${album.map(renderAlbumTile).join("")}</div>
             <div class="bubble-meta">
-              ${disappearIcon(last)}
               <span>${formatTime(last.timestamp)}</span>
               <span class="bubble-status ${last.status}"${out ? ` title="${STATUS_HINTS[last.status] || ""}"` : ""}></span>
             </div>
@@ -4447,7 +4435,6 @@
         <div class="bubble ${out ? "out" : "in"} ${mediaType === "image" ? "image" : ""}">
           ${body}
           <div class="bubble-meta">
-            ${disappearIcon(m)}
             <span>${formatTime(m.timestamp)}</span>
             <span class="bubble-status ${m.status}"${out ? ` title="${STATUS_HINTS[m.status] || ""}"` : ""}></span>
           </div>

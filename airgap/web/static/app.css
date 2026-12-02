@@ -1648,8 +1648,6 @@ button.picker-crumb:hover { background: var(--surface-hover); color: var(--text)
 .setup-restore { width: 100%; margin-top: 0.75rem; }
 .restore-status { font-size: 0.9rem; padding: 0.5rem 0.75rem; border-radius: 8px; background: var(--accent-soft); }
 .restore-status.error { background: rgba(240, 113, 120, 0.14); color: var(--danger); }
-.bubble-timer { display: inline-flex; width: 12px; height: 12px; opacity: 0.75; }
-.bubble-timer svg { width: 12px; height: 12px; }
 .pair-buttons { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 0.75rem; }
 .pair-nfc-status { font-size: 0.85rem; padding: 0.5rem 0.75rem; border-radius: 8px; background: rgba(91, 141, 239, 0.12); }
 .pair-camera { width: 100%; border-radius: 10px; margin-top: 0.5rem; background: #000; }

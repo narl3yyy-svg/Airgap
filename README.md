@@ -213,7 +213,6 @@ airgap/
       paths.py, punch.py    # Tor → direct path switching, hole punching (UDP, IPv6)
       tor.py                # Onion service, Tor dialing (the doorbell)
       turn.py               # On-phone call media forwarder (media through the session)
-      disappear.py          # Timers on messages from older versions
   transports/
     tcp.py                  # TCP listener + UDP discovery
     serial.py               # USB serial (pyserial)
@@ -585,7 +584,7 @@ Tap the contact's name at the top of a chat, the **⋮** next to a contact, or l
 - **App lock** (Android, off by default): Airgap asks for your fingerprint, face or screen lock when it's opened and after 30 seconds in the background. Messages and calls still arrive while it's locked; a call can be declined from its notification. Turning it on asks you to unlock once, to be sure you can.
 - **Hide message content on the lock screen** (Android, off by default): a locked phone shows "Airgap — New message", and calls ring without the caller's name (the call screen opens when you unlock or answer); unlocked, notifications show everything.
 - **Only verified contacts** can call you, send you files or sync a folder with you (always on). Others can chat with you until you verify them.
-- **How long chats stay** is *Settings → General → Keep messages* (1 day to forever, or until restart). Disappearing messages were removed in 0.18; a timer set by a contact on an older version is still honoured.
+- **How long chats stay** is *Settings → General → Keep messages* (1 day to forever, or until restart). (Disappearing messages were removed in 0.18.)
 - **Backup**: enter a password (8+ characters, a passphrase is better) and tap *Create backup*. Android asks where to save the file (Downloads, a USB stick, Drive…); a PC downloads it. The file holds your identity, contacts, chats, groups and settings, encrypted with that password. Received files, synced folders and paused transfers are not in it.
 - **Restore**: on the new device tap *Restore from backup…* (also offered on the first-run screen), pick the file, enter the password. Airgap replaces its identity, contacts and chats with the backup's and restarts; your contacts see the same you. Use a restored identity on one device only.
 

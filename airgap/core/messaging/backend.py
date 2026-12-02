@@ -18,7 +18,6 @@ from airgap.core.identity import Identity, IdentityStore
 from airgap.core.messaging.announce import AnnounceMixin
 from airgap.core.messaging.connect import ConnectMixin
 from airgap.core.messaging.constants import COMPRESS_THRESHOLD, DISCOVERY_PORT
-from airgap.core.messaging.disappear import DisappearMixin, expires_at, wire_ttl
 from airgap.core.messaging.groups import GroupMixin
 from airgap.core.messaging.links import PeerLink, PeerLinkMixin
 from airgap.core.messaging.models import ChatMessage, FileTransfer
@@ -124,7 +123,6 @@ class MessagingBackend(
     PunchMixin,
     RadioMixin,
     TorMixin,
-    DisappearMixin,
     SyncMixin,
 ):
     """Central messaging orchestrator."""
@@ -225,7 +223,6 @@ class MessagingBackend(
             self._wire_transport(self.serial_transport)
         self.restore_transfers()  # needs the identities: which side of each file we are
         self.load_message_history()
-        await self.expire_messages(notify=False)  # timers that ran out while closed
 
         if self.tcp_transport:
             await self.tcp_transport.start()
@@ -913,7 +910,6 @@ class MessagingBackend(
         sent_ts = data.get("ts")
         if isinstance(sent_ts, int | float) and abs(time.time() - float(sent_ts)) < 7 * 86400:
             msg.metadata["sent_at"] = float(sent_ts)
-        self.stamp_ttl(msg, wire_ttl(data))  # their timer, counted from now
         self._messages.append(msg)
         self._persist_messages()
         if self._on_message:
@@ -1021,8 +1017,6 @@ class MessagingBackend(
         if not link:
             return False
         data: dict[str, Any] = {"id": msg.id, "text": msg.text, "ts": msg.timestamp}
-        if msg.metadata.get("ttl"):
-            data["ttl"] = int(msg.metadata["ttl"])  # they delete it too
         body = encode_payload(data)
         flags = 0
         if len(body) >= COMPRESS_THRESHOLD:
@@ -1405,7 +1399,7 @@ class MessagingBackend(
             if transfer:
                 msg.metadata["offset"] = transfer.offset
         self._messages = stored + [m for m in self._messages if m.id not in stored_ids]
-        self._prune_messages()  # expired ones go in start() (their files too)
+        self._prune_messages()  # (older than "Keep messages" allows)
 
     def _persist_messages(self) -> None:
         """Debounced write of chat history to disk."""
@@ -1451,8 +1445,7 @@ class MessagingBackend(
     ) -> list[dict[str, Any]]:
         """Newest ``limit`` messages, optionally only one chat (a contact or a group)."""
         self._prune_messages()
-        now = time.time()
-        msgs = [m for m in self._messages if not 0 < expires_at(m) <= now]
+        msgs = list(self._messages)
         if group:  # (a file sent to a group shows once: not each member's copy)
             msgs = [
                 m for m in msgs
@@ -1573,7 +1566,6 @@ class MessagingBackend(
                 # A file sent to a group goes to each member: the group chat
                 # shows it once, the other members' copies stay out of sight.
                 msg.metadata["group_copy"] = True
-        self.stamp_ttl(msg, wire_ttl(meta))
         self._messages.append(msg)
         self._persist_messages()
         if self._on_message:
