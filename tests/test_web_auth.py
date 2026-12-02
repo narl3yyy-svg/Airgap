@@ -21,7 +21,7 @@ def _app(token: str) -> web.Application:
     app = web.Application(middlewares=[security_middleware, auth_middleware(token)])
     app.router.add_get("/", index)
     app.router.add_get("/api/messages", ok)
-    app.router.add_get("/static/app.js", ok)
+    app.router.add_get("/static/js/main.js", ok)
     return app
 
 
@@ -41,7 +41,7 @@ async def test_api_requires_token() -> None:
 
 async def test_static_assets_public_and_index_locked() -> None:
     async with TestClient(TestServer(_app("t" * 43))) as client:
-        assert (await client.get("/static/app.js", headers=HOST)).status == 200
+        assert (await client.get("/static/js/main.js", headers=HOST)).status == 200
         resp = await client.get("/", headers=HOST)
         assert resp.status == 401
         assert "locked" in await resp.text()

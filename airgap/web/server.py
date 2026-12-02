@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from aiohttp import web
@@ -21,9 +22,9 @@ from airgap.web.security import quiet_access_log, security_middleware
 log = get_logger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
+MODULE_NAME = re.compile(r"[a-z][a-z0-9_-]{0,40}\.js")
 STATIC_FILES = {
     "app.css": "text/css",
-    "app.js": "application/javascript",
     "qrcode.js": "application/javascript",
     "calls.js": "application/javascript",
 }
@@ -52,7 +53,20 @@ def create_app(node: AirgapNode, *, token: str | None = None) -> web.Application
             raise web.HTTPNotFound()
         return web.FileResponse(path, headers={"Cache-Control": "no-store"})
 
+    async def module_file(request: web.Request) -> web.Response:
+        # The UI's ES modules (static/js/*.js): a plain file name only.
+        name = request.match_info["name"]
+        if not MODULE_NAME.fullmatch(name):
+            raise web.HTTPNotFound()
+        path = STATIC_DIR / "js" / name
+        if not path.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(path, headers={
+            "Cache-Control": "no-store", "Content-Type": "text/javascript; charset=utf-8",
+        })
+
     app.router.add_get("/", index)
+    app.router.add_get("/static/js/{name}", module_file)
     app.router.add_get("/static/{name}", static_file)
 
     register_api_routes(app, node)

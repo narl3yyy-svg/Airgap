@@ -216,7 +216,7 @@ airgap/
   transports/
     tcp.py                  # TCP listener + UDP discovery
     serial.py               # USB serial (pyserial)
-  web/                      # Local UI (aiohttp + WebSocket, access token, calls.js)
+  web/                      # Local UI (aiohttp + WebSocket, access token); static/js/ ES modules, calls.js
   routes/                   # REST + WS routes
   utils/                    # Vault (encryption at rest), files, network, platform helpers
 android/                    # Gradle + Chaquopy Android app (see android/README.md)

@@ -1822,9 +1822,11 @@
     startCall, hangup, minimize, expand, isMini, state: () => call.state, canShareScreen,
   };
 
+  // (Declared first: as a module this runs after the page is parsed, so
+  // bind() is called right away.)
+  let bound = false;
   document.addEventListener("DOMContentLoaded", bind);
   if (document.readyState !== "loading") bind();
-  let bound = false;
   function bind() {
     if (bound) return;
     bound = true;
