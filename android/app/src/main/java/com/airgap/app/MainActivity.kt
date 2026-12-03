@@ -1060,7 +1060,7 @@ class MainActivity : AppCompatActivity() {
                 .filter { it.isLetterOrDigit() }.take(8).ifEmpty { "jpg" }
             val copy = java.io.File(dir, "picture.$ext")
             java.io.File(info.getString("path")).copyTo(copy, overwrite = true)
-            val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.clipboard", copy)
+            val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", copy)
             val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
             val clip = android.content.ClipData.newUri(contentResolver, "Airgap", uri)
             if (Build.VERSION.SDK_INT >= 33) {
@@ -1073,6 +1073,49 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             Log.w(TAG, "Copy picture failed", e)
             false
+        }
+    }
+
+    /**
+     * Install the update downloaded and verified by Python (the release
+     * signature on SHA256SUMS and the APK's checksum): the system installer
+     * shows it, and refuses it unless it's signed with this app's key.
+     * Returns "" or a message for the user.
+     */
+    fun installUpdate(): String {
+        val info = try {
+            JSONObject(Python.getInstance().getModule("airgap.app").callAttr("android_update_file").toString())
+        } catch (e: Exception) {
+            Log.e(TAG, "Update lookup failed", e)
+            return "Could not open the update"
+        }
+        if (info.has("error")) return info.getString("error")
+        val file = java.io.File(info.getString("path"))
+        val updates = java.io.File(filesDir, "updates").canonicalPath + java.io.File.separator
+        if (!file.canonicalPath.startsWith(updates) || !file.isFile) return "Could not open the update"
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            runOnUiThread {
+                try {
+                    startActivity(
+                        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                    )
+                } catch (e: Exception) {
+                    Log.w(TAG, "No install-permission screen", e)
+                }
+            }
+            return "Allow Airgap to install apps, then tap Update again"
+        }
+        return try {
+            val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runOnUiThread { startActivity(intent) }
+            ""
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not start the installer", e)
+            "Could not start the installer"
         }
     }
 

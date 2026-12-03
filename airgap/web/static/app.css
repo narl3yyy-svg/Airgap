@@ -448,7 +448,21 @@ body {
 .bubble-status.not_trusted::after { content: "⚠ waiting for them to accept you"; font-size: 0.7rem; }
 .bubble-status.failed { color: var(--danger, #f07178); }
 .bubble-status.failed::after { content: "✕"; }
-.bubble.image { padding: 0.35rem; max-width: min(80%, 420px); }
+.bubble.image { max-width: min(80%, 420px); }
+/* A photo or video fills its bubble edge to edge, its corners the bubble's
+   (no coloured frame around it); the name and time sit underneath. */
+.bubble.media { padding: 0; overflow: hidden; max-width: min(80%, 420px); }
+.bubble.media .image-bubble, .bubble.media .video-bubble { gap: 0; min-width: 220px; }
+.bubble.media .chat-image, .bubble.media .chat-video { border-radius: 0; width: 100%; max-height: 320px; object-fit: cover; }
+.bubble.media .media-preview-btn { display: block; line-height: 0; }
+.bubble.media .media-preview-btn:hover .chat-image { filter: brightness(1.06); }
+.bubble.media .media-preview-btn:focus-visible { outline: none; }
+.bubble.media .media-preview-btn:focus-visible .chat-image { filter: brightness(1.1); }
+.bubble.media .file-name, .bubble.media .file-progress-meta, .bubble.media .chat-progress,
+.bubble.media .file-download { margin-left: 0.8rem; margin-right: 0.8rem; }
+.bubble.media .file-name { margin-top: 0.5rem; }
+.bubble.media .bubble-meta { padding: 0 0.8rem 0.5rem; }
+.bubble.media .bubble-sender { padding: 0.45rem 0.8rem 0.3rem; margin: 0; }
 .file-bubble {
   display: flex;
   gap: 0.6rem;
@@ -2313,6 +2327,13 @@ mark.search-hit.current { background: #f5a623; color: #0c0e14; }
 .media-file-info small { color: var(--text-muted); font-size: 0.74rem; }
 .media-empty { color: var(--text-muted); text-align: center; padding: 2rem 0; }
 #media-lightbox { z-index: 480; } /* (opens over the media window) */
+/* Check for updates (Settings → General, and the release notes) */
+.update-box { display: flex; flex-direction: column; gap: 0.45rem; margin-bottom: 0.6rem; }
+.update-row { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+.update-row .action-btn { width: auto; }
+.update-status { font-size: 0.82rem; color: var(--text-muted); }
+.update-status.newer { color: var(--accent); font-weight: 600; }
+.update-progress { height: 4px; }
 .android-app #media-close { display: none; } /* (the back gesture closes it) */
 /* The press-and-hold menu, and Info from it, open over the media window. */
 .msg-sheet.over-media { z-index: 485; }

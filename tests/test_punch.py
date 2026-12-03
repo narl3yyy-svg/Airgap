@@ -455,7 +455,7 @@ async def test_contacts_on_tor_move_to_direct_udp(
         got: list[tuple[str, bytes]] = []
         monkeypatch.setattr(follower, "_handle_call_media",
                             lambda h, body: got.append((h, body)))
-        await leader._send_call_media(fh, 5000, 6000, b"rtp")
+        leader._send_call_media(fh, 5000, 6000, b"rtp")
         assert await wait_for(lambda: got == [(lh, struct.pack(">HH", 5000, 6000) + b"rtp")])
     finally:
         await a.stop()

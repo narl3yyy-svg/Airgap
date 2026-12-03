@@ -155,9 +155,9 @@ def test_call_video_too_big_for_one_datagram_goes_in_two(tmp_path: Path) -> None
             sent.append(body)
             return True
 
-    node.tcp_transport = FakeUdp()  # type: ignore[assignment]
+    udp = FakeUdp()
     packet = _struct.pack(">HH", 50000, 51000) + os.urandom(1196)
-    assert node._send_media_halves("p", packet)
+    assert node._send_media_halves(packet, lambda part: udp.send_datagram("p", part))
     assert len(sent) == 2
 
     got: list[tuple[int, int, bytes]] = []

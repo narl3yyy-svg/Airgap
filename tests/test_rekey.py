@@ -138,7 +138,7 @@ async def test_rekey_during_a_call_keeps_the_media_flowing(tmp_path: Path) -> No
         starter.get_link(peer).crypto.keyed_at -= cr.REKEY_AFTER_SECONDS
         epoch = starter.get_link(peer).crypto.epoch
         for i, pkt in enumerate(sent):
-            await a._send_call_media(bh, 50000, 50001, pkt)
+            a._send_call_media(bh, 50000, 50001, pkt)
             if i == 10:
                 await starter.maintain_session_keys()  # (re-keyed mid-call)
             await asyncio.sleep(0.02)

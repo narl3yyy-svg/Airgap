@@ -10,6 +10,8 @@
  * (Opus ~8 kbit/s, 60 ms packets, silence not sent), and each voice packet
  * goes as one unacknowledged radio packet ahead of everything else.
  */
+import * as tuning from "./call_tuning.js";
+
 (() => {
   "use strict";
 
@@ -25,7 +27,6 @@
   const RADIO_CONNECT_TIMEOUT_MS = 90000;  // call setup over a radio is slow
   const RADIO_AUDIO_BITRATE = 8000;  // bit/s
   const SCREEN_BITRATE = 2_000_000;  // bit/s: a shared screen (sharp at 1080p, 15 fps)
-  const CAMERA_BITRATE = 1_500_000;  // bit/s: the camera
 
   const call = {
     id: null,
@@ -229,8 +230,29 @@
   }
 
   async function localDescription(pc, description) {
-    if (call.narrow) description = { type: description.type, sdp: narrowAudio(description.sdp) };
-    await pc.setLocalDescription(description);
+    const sdp = call.narrow ? narrowAudio(description.sdp) : tuning.mungeVideoSdp(description.sdp);
+    await pc.setLocalDescription({ type: description.type, sdp });
+  }
+
+  async function remoteDescription(pc, type, sdp) {
+    await pc.setRemoteDescription({ type, sdp: call.narrow ? sdp : tuning.mungeVideoSdp(sdp) });
+  }
+
+  /** Connected: the camera's encoder settings (and a shared screen's), and
+   *  playback as soon as frames arrive. */
+  async function tuneConnection(pc) {
+    for (const sender of pc.getSenders?.() || []) {
+      if (sender.track?.kind === "video") await tuneVideoSender(sender, call.sharing);
+    }
+    for (const receiver of pc.getReceivers?.() || []) {
+      if (receiver.track?.kind === "video") tuning.tuneReceiver(receiver);
+    }
+  }
+
+  function tuneWhenConnected(pc) {
+    pc.addEventListener("connectionstatechange", () => {
+      if (pc.connectionState === "connected") tuneConnection(pc);
+    });
   }
 
   /** Answered: the call must connect within a while, or it ends with a reason. */
@@ -306,7 +328,7 @@
   async function openCamera(facing) {
     try {
       return await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { exact: facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        video: { ...tuning.cameraConstraints(facing), facingMode: { exact: facing } },
       });
     } catch (_) {
       return navigator.mediaDevices.getUserMedia({ video: { facingMode: facing } });
@@ -409,15 +431,18 @@
    *  and frames dropped before the picture is made blurry (text stays sharp). */
   async function tuneVideoSender(sender, screen) {
     if (!sender?.getParameters) return;
+    if (!screen) {
+      await tuning.tuneCameraSender(sender);
+      return;
+    }
     try {
       const params = sender.getParameters();
       params.encodings = params.encodings?.length ? params.encodings : [{}];
       params.encodings.forEach((e) => {
-        e.maxBitrate = screen ? SCREEN_BITRATE : CAMERA_BITRATE;
-        if (screen) e.maxFramerate = 15;
-        else delete e.maxFramerate;
+        e.maxBitrate = SCREEN_BITRATE;
+        e.maxFramerate = 15;
       });
-      params.degradationPreference = screen ? "maintain-resolution" : "balanced";
+      params.degradationPreference = "maintain-resolution";
       await sender.setParameters(params);
     } catch (_) { /* older WebView: the browser's own limits apply */ }
   }
@@ -842,7 +867,8 @@
     let videoErr = null;
     if (video) {
       const tries = [
-        { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },
+        tuning.cameraConstraints("user"),
+        { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },  // (no frame-rate limit)
         true,
       ];
       for (const v of tries) {
@@ -882,6 +908,7 @@
       }
     };
     wirePrimary(pc);
+    tuneWhenConnected(pc);
     return pc;
   }
 
@@ -971,6 +998,7 @@
       lv.muted = true;
     }
     stream.getTracks().forEach((t) => call.pc.addTrack(t, stream));
+    stream.getVideoTracks().forEach((t) => tuning.prepareCameraTransceiver(call.pc, t));
     videoSlot(call.pc);
     // Only now: before the camera is open, browsers list at most one camera
     // (privacy), so a check made earlier hid the button on a phone answering.
@@ -1060,7 +1088,7 @@
     if (!pc || call.role !== "callee") return;
     try {
       await freshIceConfig(pc);
-      await pc.setRemoteDescription({ type: "offer", sdp });
+      await remoteDescription(pc, "offer", sdp);
       await localDescription(pc, await pc.createAnswer());
       await gathered(pc);
       if (pc === call.pc) {
@@ -1248,7 +1276,7 @@
     startConnectTimer();
     try {
       call.pc = createPeerConnection(rtc);
-      await call.pc.setRemoteDescription({ type: "offer", sdp: call.pendingOffer });
+      await remoteDescription(call.pc, "offer", call.pendingOffer);
       await flushIce();
       attachLocal(await getMedia(call.video));
       await localDescription(call.pc, await call.pc.createAnswer());
@@ -1295,7 +1323,7 @@
           startConnectTimer();
         }
         try {
-          await call.pc.setRemoteDescription({ type: "answer", sdp: sig.sdp });
+          await remoteDescription(call.pc, "answer", sig.sdp);
         } catch (_) {
           return;  // answer to an older restart offer
         }
@@ -1423,6 +1451,7 @@
    *  a video slot both ways even if this device has no microphone or camera. */
   function addLocalTo(pc, answering) {
     call.local?.getTracks().forEach((t) => pc.addTrack(t, call.local));
+    call.local?.getVideoTracks().forEach((t) => { if (!call.sharing) tuning.prepareCameraTransceiver(pc, t); });
     const trs = pc.getTransceivers?.() || [];
     for (const kind of ["audio", "video"]) {
       const mine = trs.filter((t) => t.receiver?.track?.kind === kind);
@@ -1440,6 +1469,7 @@
   async function newLeg(peer, name) {
     const { rtc } = splitIceConfig(await iceConfig(peer));
     const pc = new RTCPeerConnection({ ...rtc, bundlePolicy: "max-bundle" });
+    tuneWhenConnected(pc);
     const leg = { peer, name: name || nameOf(peer), pc, remote: new MediaStream(), state: "connecting" };
     legs.set(peer, leg);
     pc.onicecandidate = (ev) => {
@@ -1488,7 +1518,7 @@
     try {
       const leg = await newLeg(peer, name);
       addLocalTo(leg.pc, false);
-      await leg.pc.setLocalDescription(await leg.pc.createOffer());
+      await localDescription(leg.pc, await leg.pc.createOffer());
       const ok = await signal(peer, {
         type: "offer", call_id: call.id, leg: true, video: true, sdp: leg.pc.localDescription.sdp,
       });
@@ -1542,10 +1572,10 @@
     }
     try {
       const leg = await newLeg(from, nameOf(from));
-      await leg.pc.setRemoteDescription({ type: "offer", sdp: sig.sdp });
+      await remoteDescription(leg.pc, "offer", sig.sdp);
       addLocalTo(leg.pc, true);
       await flushLegIce(leg);
-      await leg.pc.setLocalDescription(await leg.pc.createAnswer());
+      await localDescription(leg.pc, await leg.pc.createAnswer());
       await signal(from, { type: "answer", call_id: call.id, leg: true, sdp: leg.pc.localDescription.sdp });
       if (call.sharing) await tuneVideoSender(videoSenderOf(leg.pc), true);
       app().toast?.(`${leg.name} joined the call`);
@@ -1566,7 +1596,7 @@
       const leg = await newLeg(peer, name);
       leg.state = "ringing";
       addLocalTo(leg.pc, false);
-      await leg.pc.setLocalDescription(await leg.pc.createOffer());
+      await localDescription(leg.pc, await leg.pc.createOffer());
       const members = [...people()].filter(([h]) => h !== peer).map(([hash, n]) => ({ hash, name: n }));
       const ok = await signal(peer, {
         type: "offer", call_id: call.id, video: true, sdp: leg.pc.localDescription.sdp,
@@ -1677,7 +1707,7 @@
       case "answer":
         clearTimeout(leg.ringTimer);
         leg.state = "connecting";
-        try { await leg.pc.setRemoteDescription({ type: "answer", sdp: sig.sdp }); } catch (_) { return true; }
+        try { await remoteDescription(leg.pc, "answer", sig.sdp); } catch (_) { return true; }
         await flushLegIce(leg);
         if (call.sharing) await tuneVideoSender(videoSenderOf(leg.pc), true);
         if (isHost()) {

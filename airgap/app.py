@@ -404,6 +404,20 @@ def android_backup_file(filename: str) -> str:
     )
 
 
+def android_update_file() -> str:
+    """The update APK downloaded and verified in this run (signature and
+    checksum), for the Android app to hand to the system installer. Returns
+    JSON ``{"path"}`` or ``{"error"}``."""
+    import json
+
+    from airgap.core import updates
+
+    path = updates.downloader.path
+    if updates.downloader.state != "ready" or path is None or not path.is_file():
+        return json.dumps({"error": "The update isn't downloaded"})
+    return json.dumps({"path": str(path), "version": updates.downloader.version})
+
+
 def get_android_web_port() -> int:
     """Return bound HTTPS port for Android WebView."""
     return _android_web_port["port"]

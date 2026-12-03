@@ -62,6 +62,8 @@ at all: it still exercised the folder shares removed in 0.18.4.
 | UDP discovery | bad signatures, non-JSON, address redirect, replayed announce, oversized datagrams, announce flood | defended |
 | Pairing cards | tampered, malformed, oversized, own identity, token reuse/expiry | defended |
 | Local call relay (TURN) | allocation without credentials, packets from non-local addresses, forwarding to anyone but the call's peer | defended |
+| UDP lane for call media (0.19.0) | a contact naming another address to dial (only the IP its TCP connection comes from is used; only the port is theirs), a flood of lane offers (one answer per 5 s), packets with another key | defended (tests/test_media_lane.py) |
+| Updates (0.19.0) | an APK that doesn't match the signed checksums, checksums signed with another key, an oversized download | refused before the installer opens (tests/test_updates.py); Android then checks the APK's signing key |
 
 INFO rows (by design): the TURN relay answers BINDING to any local source, which
 only reflects to the device itself. Outbound dialling through the API needs the
@@ -150,4 +152,7 @@ In order of value:
    display-capture), `setDisplayMediaRequestHandler`, the relaunch path, and
    the preload bridge.
 6. **The local call relay** (`core/messaging/turn.py`): a minimal TURN server
-   on 127.0.0.1 that forwards into the session.
+   on 127.0.0.1 that forwards into the session, and the UDP lane for call
+   media on LAN/VPN links (`core/messaging/media_lane.py`).
+7. **Updates** (`core/updates.py`): the signature check on `SHA256SUMS` and
+   the hand-off of the verified APK to Android's installer.

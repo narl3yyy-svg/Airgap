@@ -182,6 +182,21 @@
 </nav>
 <form id="settings-form" class="settings-window-body">
 <div class="settings-panel active" data-panel="general">
+<div class="field">
+<span>Updates</span>
+<div class="update-box" data-update-box>
+<div class="update-row">
+<button type="button" class="action-btn small" data-update-check>Check for updates</button>
+<span class="update-status" data-update-status role="status"></span>
+</div>
+<div class="update-row">
+<button type="button" class="action-btn small hidden" data-update-install></button>
+<a class="action-btn small secondary hidden" data-update-page href="#" target="_blank" rel="noopener">Open the download page</a>
+</div>
+<div class="progress-track update-progress hidden" data-update-progress><div class="progress-fill" style="width:0%"></div></div>
+<small class="field-hint">Asks GitHub for the newest release, only when you tap it. On a phone, an update is installed only if it carries the Airgap release signature.</small>
+</div>
+</div>
 <div class="field avatar-field">
 <span>Profile picture</span>
 <div class="avatar-row">
@@ -543,6 +558,18 @@
 <div class="modal-overlay" id="release-modal">
 <div class="modal-card wide">
 <h3>Release Notes</h3>
+<div class="update-box" data-update-box>
+<div class="update-row">
+<button type="button" class="action-btn small" data-update-check>Check for updates</button>
+<span class="update-status" data-update-status role="status"></span>
+</div>
+<div class="update-row">
+<button type="button" class="action-btn small hidden" data-update-install></button>
+<a class="action-btn small secondary hidden" data-update-page href="#" target="_blank" rel="noopener">Open the download page</a>
+</div>
+<div class="progress-track update-progress hidden" data-update-progress><div class="progress-fill" style="width:0%"></div></div>
+<small class="field-hint">Asks GitHub for the newest release, only when you tap it. On a phone, an update is installed only if it carries the Airgap release signature.</small>
+</div>
 <pre class="release-notes" id="release-notes-body"></pre>
 <button type="button" class="action-btn" id="release-close">Close</button>
 </div>

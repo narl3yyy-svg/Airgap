@@ -251,7 +251,7 @@ export function renderMessages(msgs, { preserveScroll = false, scrollToBottom = 
     const body = senderLabel + (isFile ? renderFileBubble(m, out) : `<span class="bubble-text">${escapeHtml(m.text)}</span>`);
     const picked = state.selected?.has(m.id) ? " selected" : "";
     html += `<div class="bubble-row ${out ? "out" : "in"}${picked}" data-msg-id="${escapeHtml(m.id)}">
-        <div class="bubble ${out ? "out" : "in"} ${mediaType === "image" ? "image" : ""}">
+        <div class="bubble ${out ? "out" : "in"} ${mediaType === "image" ? "image media" : mediaType === "video" ? "media" : ""}">
           ${body}
           <div class="bubble-meta">
             <span>${formatTime(m.timestamp)}</span>

@@ -134,6 +134,7 @@ on the internet are turned away before anything is read.
 |:--|:--|
 | 🔒 **Post-quantum E2EE** | X25519 + ML-KEM-768 key exchange, Ed25519 + ML-DSA-65 signatures, AES-256-GCM with replay protection, forward secrecy on every session |
 | 🛰️ **Direct across networks** | Encrypted UDP hole punching through both NATs (IPv4 and IPv6). Reliable and ordered for chat and files, with separate datagrams for call media. Follows a phone to a new network |
+| 📹 **Smooth calls on Wi-Fi** | On the same Wi-Fi or a VPN, call video goes over its own encrypted UDP lane instead of the TCP session, so a lost packet never freezes the picture ([benchmark](docs/VIDEO_BENCHMARK.md)) |
 | 🧅 **Tor as the doorbell** | Find trusted contacts on any network without a server; built into the Android and desktop apps |
 | 📡 **Serial radios** | Chat, files and voice with no network: private contact beacons and a reliable link built for lossy half-duplex radios |
 | 📞 **Calls & screen sharing** | Voice, video and screen sharing over WebRTC inside the encrypted session, with no third-party servers; voice even works over a serial radio |
@@ -215,6 +216,7 @@ airgap/
       paths.py, punch.py    # Tor → direct path switching, hole punching (UDP, IPv6)
       tor.py                # Onion service, Tor dialing (the doorbell)
       turn.py               # On-phone call media forwarder (media through the session)
+      media_lane.py         # UDP lane for call media next to a LAN/VPN (TCP) session
   transports/
     tcp.py                  # TCP listener + UDP discovery
     serial.py               # USB serial (pyserial)
@@ -260,6 +262,7 @@ See [airgap/RELEASE_NOTES.md](airgap/RELEASE_NOTES.md) (0.18) and [docs/RELEASE_
 - [x] Group calls (add people, remove for a while), floating call window on the desktop, click your picture to share a screen (0.18.6)
 - [x] Profile pictures for contacts only, All media per chat, pinch to zoom shared screens, Mac screen-recording permission, minimize to tray (0.18.7)
 - [x] Constant-time post-quantum crypto on Android: native ML-DSA / ML-KEM (0.18.8)
+- [x] Smoother video calls (UDP lane on Wi-Fi/VPN, 720p VP9), check for updates, Android self-update (0.19.0)
 
 **Next**
 

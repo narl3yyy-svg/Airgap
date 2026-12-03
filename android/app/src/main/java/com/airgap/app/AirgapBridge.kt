@@ -146,6 +146,10 @@ class AirgapBridge(private val activity: MainActivity) {
         activity.runOnUiThread { activity.shareText(title, text) }
     }
 
+    /** Install the downloaded, verified update (Settings → Check for updates). */
+    @JavascriptInterface
+    fun installUpdate(): String = if (activity.isTrustedPage) activity.installUpdate() else ""
+
     /** Copy a picture from a chat to the phone's clipboard, to paste into another app. */
     @JavascriptInterface
     fun copyTransferImage(transferId: String): Boolean =

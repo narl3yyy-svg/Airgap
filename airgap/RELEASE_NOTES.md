@@ -1,5 +1,40 @@
 # Airgap Release Notes
 
+## v0.19.0 (2026-12-02)
+
+### Smoother video calls
+Measured with real WebRTC video through Airgap's own call path (two-way 720p,
+every frame timed; [the benchmark](https://github.com/narl3yyy-svg/Airgap/blob/main/docs/VIDEO_BENCHMARK.md)).
+On an emulated Wi-Fi link (15 ms, 0.5 % loss):
+
+| | 0.18.9 | 0.19.0 |
+|---|---|---|
+| Delay (median / 95 %) | 263 / 429 ms | **42 / 66 ms** |
+| Freezes per 30 s | 48 | **1** |
+| Picture | 480×270 | **1280×720** |
+
+- **On the same Wi-Fi or a VPN, call media has its own UDP lane** (encrypted
+  and authenticated, keyed inside your session) instead of going through the
+  TCP connection, where every lost packet froze the picture. Both of you need
+  0.19.0; with an older version calls work as before.
+- **Sharper from the first second:** 720p at up to 2.5 Mbit/s with VP9 and
+  temporal layers (a lost packet costs fewer frames), the frame rate kept when
+  the network is short, and the call starts at 1.5 Mbit/s instead of climbing
+  from a blurry picture.
+- Less delay inside the app: media is forwarded the moment it arrives.
+
+### Check for updates
+- *Settings → General → Check for updates* (also under the version number):
+  asks GitHub for the newest release, only when you tap it.
+- **Android: Update** downloads the new app and installs it, only if it
+  carries the Airgap release signature and matches the signed checksums.
+  Android asks once to allow Airgap to install apps, and refuses any APK not
+  signed with the same key.
+
+### Pictures in a chat
+- A photo or video now fills its bubble, its corners rounded with it. The
+  blue frame around it looked unfinished.
+
 ## v0.18.9 (2026-12-02)
 
 ### All media in a chat

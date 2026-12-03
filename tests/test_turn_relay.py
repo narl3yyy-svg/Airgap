@@ -101,7 +101,7 @@ async def test_relay_end_to_end_between_two_nodes() -> None:
     relays: dict[str, LocalTurnServer] = {}
 
     def wire(src_hash: str, dst: str):  # type: ignore[no-untyped-def]
-        async def send(_peer: str, sp: int, dp: int, data: bytes) -> None:
+        def send(_peer: str, sp: int, dp: int, data: bytes) -> None:
             relays[dst].deliver(src_hash, sp, dp, data)
 
         return send
@@ -187,7 +187,7 @@ async def test_relay_end_to_end_between_two_nodes() -> None:
 async def test_relay_rejects_bad_credentials_and_foreign_peers() -> None:
     sent: list[tuple[str, int, int, bytes]] = []
 
-    async def record(p: str, sp: int, dp: int, d: bytes) -> None:
+    def record(p: str, sp: int, dp: int, d: bytes) -> None:
         sent.append((p, sp, dp, d))
 
     relay = LocalTurnServer(lambda: A_HASH, record)

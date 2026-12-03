@@ -1,7 +1,7 @@
 /* Airgap Chat UI: The folder picker and remaining wiring. (Split from app.js; see main.js for the load order.) */
 import { $, ask, closeModal, escapeHtml, onLongPress, openModal, setupModalClose, state, writeClipboard } from "./core.js";
 import { openMessageSheet } from "./messages.js";
-import { apiDelete, apiGet, apiPatch, apiPost, fetchStatus, loadUnreadState, safeFetch, toast } from "./api.js";
+import { apiDelete, apiGet, apiPatch, apiPost, fetchStatus, formatBytes, loadUnreadState, safeFetch, toast } from "./api.js";
 import { loadPeers } from "./ws.js";
 import { copyMyOnion, newTorAddress } from "./peers.js";
 import { answerContactRequest, groupById, leaveGroupFromModal, saveGroupModal } from "./groups.js";
@@ -239,6 +239,8 @@ export function wire() {
     $("#release-notes-body").textContent = data?.notes || "";
     $("#release-modal").classList.add("open");
   });
+
+  document.querySelectorAll("[data-update-box]").forEach(wireUpdateBox);
 
   $("#btn-update-restart")?.addEventListener("click", async (e) => {
     e.target.disabled = true;
@@ -481,3 +483,70 @@ export function wire() {
     }
   });
 }
+
+/* ── Check for updates (Settings → General, and the release notes) ── */
+function wireUpdateBox(box) {
+  const status = box.querySelector("[data-update-status]");
+  const install = box.querySelector("[data-update-install]");
+  const page = box.querySelector("[data-update-page]");
+  const bar = box.querySelector("[data-update-progress]");
+  const fill = bar?.querySelector(".progress-fill");
+  const say = (text, newer = false) => {
+    status.textContent = text;
+    status.classList.toggle("newer", newer);
+  };
+  box.querySelector("[data-update-check]")?.addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    install.classList.add("hidden");
+    page.classList.add("hidden");
+    say("Checking…");
+    const { ok, data } = await apiGet("/api/update/check", { fallback: {} });
+    e.target.disabled = false;
+    if (!ok) {
+      say(data?.error || "Couldn't check for updates");
+      return;
+    }
+    if (!data.newer) {
+      say(`You have the latest version (${data.current}).`);
+      return;
+    }
+    say(`Airgap ${data.latest} is available (you have ${data.current}).`, true);
+    if (data.can_install && window.AirgapAndroid?.installUpdate) {
+      install.textContent = `Update to ${data.latest}${data.size ? ` (${formatBytes(data.size)})` : ""}`;
+      install.classList.remove("hidden");
+    } else {
+      page.href = data.page;
+      page.classList.remove("hidden");
+    }
+  });
+  install?.addEventListener("click", async () => {
+    install.disabled = true;
+    const { ok, data } = await apiPost("/api/update/download", {}, { silent: true });
+    if (!ok) {
+      say(data?.error || "Couldn't download the update");
+      install.disabled = false;
+      return;
+    }
+    bar.classList.remove("hidden");
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 400));
+      const { data: st } = await apiGet("/api/update/status", { fallback: {} });
+      if (st?.total) fill.style.width = `${Math.min(100, Math.round((100 * st.done) / st.total))}%`;
+      if (st?.state === "downloading") {
+        say(`Downloading… ${st.total ? Math.round((100 * st.done) / st.total) : 0}%`, true);
+        continue;
+      }
+      bar.classList.add("hidden");
+      install.disabled = false;
+      if (st?.state !== "ready") {
+        say(st?.error || "The download failed");
+        return;
+      }
+      say("Downloaded and verified. Installing…", true);
+      const message = window.AirgapAndroid.installUpdate();
+      if (message) say(message, true);
+      return;
+    }
+  });
+}
+

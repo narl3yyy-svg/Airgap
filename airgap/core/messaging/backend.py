@@ -20,6 +20,7 @@ from airgap.core.messaging.connect import ConnectMixin
 from airgap.core.messaging.constants import COMPRESS_THRESHOLD, DISCOVERY_PORT
 from airgap.core.messaging.groups import GroupMixin
 from airgap.core.messaging.links import PeerLink, PeerLinkMixin
+from airgap.core.messaging.media_lane import MediaLaneMixin
 from airgap.core.messaging.models import ChatMessage, FileTransfer
 from airgap.core.messaging.pairing import PairingMixin
 from airgap.core.messaging.paths import PathsMixin
@@ -121,6 +122,7 @@ class MessagingBackend(
     PairingMixin,
     GroupMixin,
     PunchMixin,
+    MediaLaneMixin,
     RadioMixin,
     TorMixin,
     SyncMixin,
@@ -169,6 +171,7 @@ class MessagingBackend(
         self._init_transfer()
         self._init_paths()
         self._init_punch()
+        self._init_media_lanes()
         self._init_radio()
         self._init_tor()
         self._init_pairing()
@@ -260,6 +263,7 @@ class MessagingBackend(
     async def stop(self) -> None:
         self._running = False
         self.save_message_history()
+        self.close_media_lanes()
         if self.call_relay is not None:
             self.call_relay.close()
             self.call_relay = None
@@ -1206,6 +1210,8 @@ class MessagingBackend(
         await self.call_relay.ensure_interface_endpoints([ip for ip in ips if ip])
         creds = self.call_relay.issue_credentials(peer_hash)
         link = self.data_link(peer_hash)
+        # (LAN/VPN: media as UDP datagrams, not inside the TCP stream)
+        self.ensure_media_lane(peer_hash)
         return {
             "iceServers": [{"urls": self.call_relay.urls(), **creds}],
             "iceTransportPolicy": "relay",
@@ -1214,22 +1220,37 @@ class MessagingBackend(
             "narrow": bool(link and link.transport == "serial"),
         }
 
-    async def _send_call_media(
+    def _send_call_media(
         self, peer_hash: str, src_port: int, dst_port: int, payload: bytes
     ) -> None:
+        """One packet of call media from our browser to the contact's. Called
+        by the relay for every packet, so the usual paths send right here
+        (no task per packet: that queued media behind everything else the
+        node was doing, and added delay and jitter)."""
         link = self.get_link(peer_hash)
         if not link or not link.handshake_complete:
             return
         body = struct.pack(">HH", src_port, dst_port) + payload
-        try:
-            if link.transport == "tcp" and self.tcp_transport and (
-                self.tcp_transport.send_datagram(link.transport_peer_id, body)
-                or self._send_media_halves(link.transport_peer_id, body)
+        lane = self.media_lane(peer_hash)
+        if lane is not None and (
+            lane.send_datagram(body) or self._send_media_halves(body, lane.send_datagram)
+        ):
+            # LAN/VPN: the media lane, as UDP datagrams next to the TCP session.
+            return
+        if link.transport == "tcp" and self.tcp_transport:
+            tcp, peer_id = self.tcp_transport, link.transport_peer_id
+            if tcp.send_datagram(peer_id, body) or self._send_media_halves(
+                body, lambda part: tcp.send_datagram(peer_id, part)
             ):
                 # Direct UDP: as a datagram, never waiting behind lost packets.
                 # The UDP layer encrypts and authenticates it with keys only the
                 # two of us have, and the media inside is DTLS-SRTP encrypted.
                 return
+        spawn(self._send_call_media_sealed(link, body))
+
+    async def _send_call_media_sealed(self, link: Any, body: bytes) -> None:
+        """No datagram path: inside the session (TCP stream, or the radio)."""
+        try:
             packet = self._seal(link, MessageType.CALL_MEDIA, body)
             if (
                 link.transport == "serial"
@@ -1250,18 +1271,18 @@ class MessagingBackend(
         if link and link.handshake_complete and self.is_trusted(link.hash_id):
             self._handle_call_media(link.hash_id, body)
 
-    def _send_media_halves(self, peer_id: str, body: bytes) -> bool:
+    def _send_media_halves(self, body: bytes, send: Callable[[bytes], bool]) -> bool:
         """A video packet one datagram can't hold (they're ~1200 bytes, about
         what fits): sent as two halves instead of falling back to the ordered
         stream, where it waited behind everything else and the picture froze.
-        Only for a direct UDP connection (TCP takes any size anyway)."""
-        if len(body) < MEDIA_FRAG_MIN or self.tcp_transport is None:
+        Only for UDP (TCP takes any size anyway)."""
+        if len(body) < MEDIA_FRAG_MIN:
             return False
         self._media_frag_id = (self._media_frag_id + 1) & 0xFFFFFFFF
         half = (len(body) + 1) // 2
         for i, part in enumerate((body[:half], body[half:])):
             head = MEDIA_FRAG.pack(MEDIA_FRAG_MARK, self._media_frag_id, i, 2)
-            if not self.tcp_transport.send_datagram(peer_id, head + part):
+            if not send(head + part):
                 return i > 0  # (the first half went: the packet is lost, as media may be)
         return True
 

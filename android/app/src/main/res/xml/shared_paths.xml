@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Files this app hands to other apps, read-only, one at a time:
+     the picture copied to the clipboard (MainActivity.copyTransferImage) and
+     a verified update for the system installer (MainActivity.installUpdate). -->
+<paths>
+    <cache-path name="clipboard" path="clipboard/" />
+    <files-path name="updates" path="updates/" />
+</paths>

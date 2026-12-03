@@ -1,0 +1,222 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Airgap call benchmark</title>
+<style>body{margin:0;background:#111;color:#ccc;font:13px monospace}video,canvas{width:320px;height:180px;background:#000}#log{white-space:pre}</style>
+</head><body>
+<div><video id="va" autoplay muted playsinline></video><video id="vb" autoplay muted playsinline></video></div>
+<div id="log">starting…</div>
+<script type="module">
+/* A two-way video call between two RTCPeerConnections in this page:
+ *   mode=airgap  each side uses its own Airgap node's TURN relay; the nodes
+ *                carry the media over their encrypted UDP link (the real
+ *                call path).
+ *   mode=direct  plain WebRTC between the two (host candidates): the floor.
+ * Each side sends a synthetic 1280x720 "camera" (moving shapes, gradients and
+ * camera-like noise) with its frame number drawn in. The other side reads
+ * the number off every displayed frame, so the latency is measured from the
+ * moment the frame was drawn to the moment it is shown (same clock), and the
+ * picture is compared with the frame that was sent (PSNR). */
+import * as tuning from "/static/call_tuning.js";
+
+const P = new URLSearchParams(location.search);
+const MODE = P.get("mode") || "airgap";
+const PROFILE = P.get("profile") || "tuned";
+await tuning.codecsReady;
+const OVERRIDES = JSON.parse(P.get("o") || "{}");
+const OPTS = Object.keys(OVERRIDES).length ? tuning.cameraOptions(OVERRIDES) : tuning.CAMERA;
+const FPS = +P.get("fps") || 30;
+const SECS = +P.get("secs") || 30;
+const WARM = 5000;
+const W = 1280, H = 720, SW = 320, SH = 180;
+const BITS = 18, BLOCK = 40, STRIP = 48;
+const log = (s) => { document.getElementById("log").textContent += "\n" + s; };
+
+// ── Deterministic content ──
+function prng(seed) { let s = seed >>> 0 || 1; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
+const tiles = [];
+for (let t = 0; t < 6; t++) {
+  const c = new OffscreenCanvas(256, 256), x = c.getContext("2d"), img = x.createImageData(256, 256), r = prng(1234 + t);
+  for (let i = 0; i < img.data.length; i += 4) { const v = r() * 255; img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 34; }
+  x.putImageData(img, 0, 0); tiles.push(c);
+}
+function drawFrame(ctx, side, n) {
+  const t = n / FPS;
+  const g = ctx.createLinearGradient(0, 0, W, H);
+  g.addColorStop(0, `hsl(${(side * 120 + t * 20) % 360},55%,${35 + 10 * Math.sin(t)}%)`);
+  g.addColorStop(1, `hsl(${(side * 120 + 180 + t * 15) % 360},50%,25%)`);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  for (let i = 0; i < 7; i++) {  // a "person" moving: shapes on smooth paths
+    const x = W / 2 + Math.sin(t * (0.6 + i * 0.13) + i) * (W / 3), y = H / 2 + Math.cos(t * (0.8 + i * 0.11) + i * 2) * (H / 3);
+    ctx.fillStyle = `hsla(${(i * 50 + side * 90) % 360},70%,${45 + i * 5}%,0.85)`;
+    ctx.beginPath(); ctx.arc(x, y, 50 + i * 12, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.fillStyle = "#eee"; ctx.font = "bold 48px sans-serif"; ctx.fillText(`Airgap ${side ? "B" : "A"} ${t.toFixed(2)}`, 80, H - 80);
+  const tile = tiles[n % tiles.length];  // sensor noise (changes every frame, like a camera)
+  for (let y = STRIP; y < H; y += 256) for (let x = 0; x < W; x += 256) ctx.drawImage(tile, x, y);
+  // frame number: BITS black/white blocks + a parity block, on a grey strip
+  ctx.fillStyle = "#808080"; ctx.fillRect(0, 0, (BITS + 2) * BLOCK, STRIP);
+  let parity = 0;
+  for (let b = 0; b <= BITS; b++) {
+    const bit = b < BITS ? (n >> b) & 1 : parity; parity ^= b < BITS ? bit : 0;
+    ctx.fillStyle = bit ? "#fff" : "#000"; ctx.fillRect(b * BLOCK + 4, 4, BLOCK - 8, STRIP - 8);
+  }
+}
+const luma = (d) => { const out = new Float32Array(d.length / 4); for (let i = 0, j = 0; i < d.length; i += 4, j++) out[j] = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; return out; };
+
+// ── One side: a source, a connection, a receiver ──
+class Side {
+  constructor(id) {
+    this.id = id;
+    this.src = document.createElement("canvas"); this.src.width = W; this.src.height = H;
+    this.ctx = this.src.getContext("2d", { willReadFrequently: false });
+    this.small = new OffscreenCanvas(SW, SH); this.sctx = this.small.getContext("2d", { willReadFrequently: true });
+    this.sent = new Map();   // frame -> {at, luma}
+    this.n = 0;
+    this.track = this.src.captureStream(0).getVideoTracks()[0];
+    this.rx = { lat: [], psnr: [], shown: 0, bad: 0, gaps: [], lastShow: 0, lastN: -1, skipped: 0, res: {} };
+  }
+  tick(now) {
+    const n = this.n++;
+    drawFrame(this.ctx, this.id, n);
+    this.track.requestFrame();
+    const at = performance.now();
+    let l = null;
+    if (n % 2 === 0) { this.sctx.drawImage(this.src, 0, STRIP, W, H - STRIP, 0, 0, SW, SH); l = luma(this.sctx.getImageData(0, 0, SW, SH).data); }
+    this.sent.set(n, { at, luma: l });
+    if (this.sent.size > 600) this.sent.delete(n - 600);
+  }
+}
+const A = new Side(0), B = new Side(1);
+
+async function iceFor(side) {
+  if (MODE === "direct") return { iceServers: [] };
+  const r = await fetch(`/ice?side=${side}`); const cfg = await r.json(); delete cfg.narrow; return cfg;
+}
+const pcA = new RTCPeerConnection({ ...(await iceFor("a")), bundlePolicy: "max-bundle" });
+const pcB = new RTCPeerConnection({ ...(await iceFor("b")), bundlePolicy: "max-bundle" });
+pcA.onicecandidate = (e) => e.candidate && pcB.addIceCandidate(e.candidate).catch(() => {});
+pcB.onicecandidate = (e) => e.candidate && pcA.addIceCandidate(e.candidate).catch(() => {});
+
+async function setup(pc, side) {
+  const stream = new MediaStream([side.track]);
+  if (PROFILE === "baseline") {
+    pc.addTrack(side.track, stream);  // what calls.js did up to 0.18.9: browser defaults
+  } else {
+    pc.addTrack(side.track, stream);  // (as calls.js: addTrack, then the tuning)
+    tuning.prepareCameraTransceiver(pc, side.track, OPTS);
+  }
+}
+await setup(pcA, A); await setup(pcB, B);
+const remote = { a: null, b: null };
+pcA.ontrack = (e) => { remote.a = e.track; };
+pcB.ontrack = (e) => { remote.b = e.track; };
+// (what calls.js does: the tuned SDP is what each side sets and sends)
+const sdp = (d) => (PROFILE === "baseline" ? d : { type: d.type, sdp: tuning.mungeVideoSdp(d.sdp, OPTS) });
+const offer = sdp(await pcA.createOffer()); await pcA.setLocalDescription(offer);
+await pcB.setRemoteDescription(offer);
+const answer = sdp(await pcB.createAnswer()); await pcB.setLocalDescription(answer);
+await pcA.setRemoteDescription(answer);
+if (PROFILE !== "baseline") {
+  for (const pc of [pcA, pcB]) {
+    for (const s of pc.getSenders()) if (s.track?.kind === "video") await tuning.tuneCameraSender(s, OPTS);
+    for (const r of pc.getReceivers()) if (r.track?.kind === "video") tuning.tuneReceiver(r, OPTS);
+  }
+}
+await new Promise((res) => { const ok = () => pcA.connectionState === "connected" && pcB.connectionState === "connected"; const t = setInterval(() => { if (ok()) { clearInterval(t); res(); } }, 50); });
+log(`connected (${MODE}, ${PROFILE})`);
+
+// frames: a fixed clock, drift-corrected
+const t0 = performance.now();
+let next = t0;
+function pump() {
+  const now = performance.now();
+  while (now >= next) { A.tick(now); B.tick(now); next += 1000 / FPS; }
+  setTimeout(pump, Math.max(0, next - performance.now() - 1));
+}
+pump();
+
+// receivers: the video A receives shows B's frames, and the other way round
+function watch(videoEl, track, sender, rx) {
+  videoEl.srcObject = new MediaStream([track]);
+  const strip = new OffscreenCanvas((BITS + 1) * 8, 8), sx = strip.getContext("2d", { willReadFrequently: true });
+  const small = new OffscreenCanvas(SW, SH), smx = small.getContext("2d", { willReadFrequently: true });
+  const onFrame = (now, meta) => {
+    videoEl.requestVideoFrameCallback(onFrame);
+    if (now - t0 < WARM) return;
+    const vw = meta.width || videoEl.videoWidth, vh = meta.height || videoEl.videoHeight;
+    rx.res[`${vw}x${vh}`] = (rx.res[`${vw}x${vh}`] || 0) + 1;
+    // read the frame number: the centre of each block
+    sx.drawImage(videoEl, 0, 0, (BITS + 1) * BLOCK * vw / W, STRIP * vh / H, 0, 0, (BITS + 1) * 8, 8);
+    const d = sx.getImageData(0, 0, (BITS + 1) * 8, 8).data;
+    let n = 0, parity = 0, pbit = 0;
+    for (let b = 0; b <= BITS; b++) {
+      const i = (4 * (BITS + 1) * 8 + b * 8 + 4) * 4, bit = d[i] > 128 ? 1 : 0;
+      if (b < BITS) { n |= bit << b; parity ^= bit; } else pbit = bit;
+    }
+    const s = sender.sent.get(n);
+    if (parity !== pbit || !s) { rx.bad++; return; }
+    if (n <= rx.lastN) return;  // (the same frame shown again)
+    if (rx.lastN >= 0 && n > rx.lastN + 1) rx.skipped += n - rx.lastN - 1;
+    rx.lastN = n;
+    rx.lat.push(now - s.at);
+    if (rx.lastShow) rx.gaps.push(now - rx.lastShow);
+    rx.lastShow = now; rx.shown++;
+    if (s.luma && rx.shown % 3 === 0) {
+      smx.drawImage(videoEl, 0, STRIP * vh / H, vw, vh - STRIP * vh / H, 0, 0, SW, SH);
+      const got = luma(smx.getImageData(0, 0, SW, SH).data);
+      let se = 0; for (let i = 0; i < got.length; i++) { const e = got[i] - s.luma[i]; se += e * e; }
+      const mse = se / got.length; rx.psnr.push(mse > 0 ? 10 * Math.log10(255 * 255 / mse) : 60);
+    }
+  };
+  videoEl.requestVideoFrameCallback(onFrame);
+}
+while (!remote.a || !remote.b) await new Promise((r) => setTimeout(r, 20));
+watch(document.getElementById("va"), remote.a, B, A.rx);  // A shows B's camera
+watch(document.getElementById("vb"), remote.b, A, B.rx);
+
+// getStats every second (after the warm-up)
+const samples = [];
+async function sample() {
+  const one = async (pc) => { const out = {}; (await pc.getStats()).forEach((s) => { if ((s.type === "inbound-rtp" || s.type === "outbound-rtp") && s.kind === "video") out[s.type] = s; if (s.type === "codec" && s.mimeType?.startsWith("video")) out.codec = s.mimeType; if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded") out.rtt = s.currentRoundTripTime; }); return out; };
+  samples.push({ t: performance.now() - t0, a: await one(pcA), b: await one(pcB) });
+}
+const statTimer = setInterval(sample, 1000);
+await new Promise((r) => setTimeout(r, WARM + SECS * 1000));
+clearInterval(statTimer); await sample();
+
+// ── Summary ──
+const pct = (arr, p) => { if (!arr.length) return null; const s = [...arr].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p / 100 * s.length))]; };
+const avg = (arr) => arr.length ? arr.reduce((x, y) => x + y, 0) / arr.length : null;
+function direction(rx, recvKey, sendKey) {
+  const first = samples.find((s) => s.t >= WARM) || samples[0], last = samples[samples.length - 1];
+  const i0 = first[recvKey]["inbound-rtp"] || {}, i1 = last[recvKey]["inbound-rtp"] || {};
+  const o0 = first[sendKey]["outbound-rtp"] || {}, o1 = last[sendKey]["outbound-rtp"] || {};
+  const secs = (last.t - first.t) / 1000;
+  const frameMs = 1000 / FPS;
+  const freezes = rx.gaps.filter((g) => g > Math.max(3 * frameMs, frameMs + 150));
+  const jb = (i1.jitterBufferDelay - i0.jitterBufferDelay) / Math.max(1, i1.jitterBufferEmittedCount - i0.jitterBufferEmittedCount) * 1000;
+  return {
+    latency_ms: { p50: pct(rx.lat, 50), p95: pct(rx.lat, 95), p99: pct(rx.lat, 99), mean: avg(rx.lat) },
+    fps_shown: rx.shown / SECS,
+    frames_skipped: rx.skipped,
+    stalls_over_150ms: freezes.length,
+    stall_time_ms: freezes.reduce((x, y) => x + y, 0),
+    psnr_db: { mean: avg(rx.psnr), p5: pct(rx.psnr, 5) },
+    resolution: rx.res,
+    kbps: ((i1.bytesReceived - i0.bytesReceived) * 8 / secs / 1000),
+    jitter_buffer_ms: jb,
+    packets_lost: (i1.packetsLost || 0) - (i0.packetsLost || 0),
+    nacks: (i1.nackCount || 0) - (i0.nackCount || 0),
+    plis: (i1.pliCount || 0) - (i0.pliCount || 0),
+    decode_ms: (i1.totalDecodeTime - i0.totalDecodeTime) / Math.max(1, i1.framesDecoded - i0.framesDecoded) * 1000,
+    encode_ms: (o1.totalEncodeTime - o0.totalEncodeTime) / Math.max(1, o1.framesEncoded - o0.framesEncoded) * 1000,
+    encoder: o1.encoderImplementation, quality_limit: o1.qualityLimitationReason,
+    scalability: o1.scalabilityMode || null, codec: last[recvKey].codec, rtt_ms: (last[recvKey].rtt || 0) * 1000,
+    unreadable_frames: rx.bad,
+  };
+}
+const senderParams = (() => { const snd = pcA.getSenders().find((x) => x.track?.kind === "video"); const pr = snd?.getParameters(); return pr ? { degradation: pr.degradationPreference, encodings: pr.encodings.map((e) => ({ maxBitrate: e.maxBitrate, maxFramerate: e.maxFramerate, scalabilityMode: e.scalabilityMode })) } : null; })();
+const result = { sender_params: senderParams, mode: MODE, profile: PROFILE, options: PROFILE === "baseline" ? null : OPTS, fps: FPS, secs: SECS, b_to_a: direction(A.rx, "a", "b"), a_to_b: direction(B.rx, "b", "a") };
+log(JSON.stringify(result, null, 1));
+await fetch("/result", { method: "POST", body: JSON.stringify(result) });
+</script>
+</body></html>

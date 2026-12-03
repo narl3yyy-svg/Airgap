@@ -440,6 +440,9 @@ class PunchMixin:
             return
         data = decode_payload(body)
         phase = data.get("ph")
+        if phase in ("m", "n", "mq"):  # (the UDP lane for call media: media_lane.py)
+            await self.handle_lane_message(hash_id, str(phase), data)
+            return
         theirs = _clean_candidates(data.get("c"))
         link = self.get_link(hash_id)
         if not link or not self._link_on_tor(link):

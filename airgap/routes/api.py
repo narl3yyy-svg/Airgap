@@ -927,6 +927,47 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
         node.backend.identities.pop(transport, None)
         return web.json_response({"deleted": ok})
 
+    async def update_check(_request: web.Request) -> web.Response:
+        """Asks GitHub for the latest release (only when the user taps Check)."""
+        from airgap.core import updates
+        from airgap.utils.platform import is_android
+
+        try:
+            info = await updates.check()
+        except Exception as e:  # noqa: BLE001 - offline, rate-limited, …
+            log.info("Update check failed: %s", e)
+            return web.json_response(
+                {"error": "Couldn't reach GitHub to check for updates"}, status=502
+            )
+        updates.last_check.clear()
+        updates.last_check.update(info)
+        android = is_android()
+        return web.json_response({
+            "current": info["current"], "latest": info["latest"], "newer": info["newer"],
+            "page": info["page"], "notes": info["notes"],
+            "can_install": bool(android and info["newer"] and info["apk"] and info["sums_sig"]),
+            "size": (info["apk"] or {}).get("size", 0),
+            "android": android,
+        })
+
+    async def update_download(_request: web.Request) -> web.Response:
+        """Android: download the release found by the last check, and verify it."""
+        from airgap.core import updates
+        from airgap.utils.platform import data_dir, is_android
+
+        if not is_android():
+            return web.json_response({"error": "Only the Android app updates itself"}, status=400)
+        info = dict(updates.last_check)
+        if not info.get("newer") or not info.get("apk"):
+            return web.json_response({"error": "Check for updates first"}, status=409)
+        updates.downloader.start(info, data_dir() / "updates")
+        return web.json_response(updates.downloader.status())
+
+    async def update_status(_request: web.Request) -> web.Response:
+        from airgap.core import updates
+
+        return web.json_response(updates.downloader.status())
+
     async def release_notes(_request: web.Request) -> web.Response:
         if RELEASE_NOTES_PATH.exists():
             text = RELEASE_NOTES_PATH.read_text(encoding="utf-8")
@@ -1328,6 +1369,9 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
     app.router.add_post("/api/identities/{transport}/regenerate", identity_regenerate)
     app.router.add_delete("/api/identities/{transport}", identity_delete)
     app.router.add_get("/api/release-notes", release_notes)
+    app.router.add_get("/api/update/check", update_check)
+    app.router.add_post("/api/update/download", update_download)
+    app.router.add_get("/api/update/status", update_status)
     app.router.add_post("/api/restart", restart)
     app.router.add_post("/api/relaunch", relaunch)
     app.router.add_get("/api/avatars/me/info", avatar_info)

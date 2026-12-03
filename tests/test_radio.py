@@ -304,7 +304,7 @@ async def test_call_audio_goes_as_radio_datagrams(
     before = a.serial_transport.link_stats()["datagrams_out"]
     voices = [os.urandom(90) for _ in range(6)]
     for voice in voices:
-        await a._send_call_media(b.identities["tcp"].hash_id, 49152, 49153, voice)
+        a._send_call_media(b.identities["tcp"].hash_id, 49152, 49153, voice)
         await asyncio.sleep(0.06)  # (a voice packet every 60 ms, as in a radio call)
     assert await wait_for(lambda: len(heard) >= 3, timeout=10)
     ah = a.identities["tcp"].hash_id

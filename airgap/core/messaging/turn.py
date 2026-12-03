@@ -28,11 +28,10 @@ import secrets
 import struct
 import time
 import zlib
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from airgap.utils.logging import get_logger
-from airgap.utils.tasks import spawn
 
 log = get_logger(__name__)
 
@@ -204,7 +203,7 @@ class Allocation:
     channel_of: dict[tuple[str, int], int] = field(default_factory=dict)
 
 
-MediaSender = Callable[[str, int, int, bytes], Awaitable[None]]
+MediaSender = Callable[[str, int, int, bytes], None]  # (sends now; never blocks)
 
 
 class _Endpoint(asyncio.DatagramProtocol):
@@ -454,7 +453,7 @@ class LocalTurnServer:
         if peer[0] != virtual_ip(alloc.peer_hash):
             return  # only the call's peer is reachable through this relay
         self.relayed_out += 1
-        spawn(self._send_media(alloc.peer_hash, alloc.relay_port, peer[1], payload))
+        self._send_media(alloc.peer_hash, alloc.relay_port, peer[1], payload)
 
     def _on_send_indication(self, msg: StunMessage, addr: tuple[str, int]) -> None:
         alloc = self._allocs.get(addr)

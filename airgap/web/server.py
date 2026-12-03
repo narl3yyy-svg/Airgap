@@ -27,6 +27,7 @@ STATIC_FILES = {
     "app.css": "text/css",
     "qrcode.js": "application/javascript",
     "calls.js": "application/javascript",
+    "call_tuning.js": "application/javascript",
 }
 
 
