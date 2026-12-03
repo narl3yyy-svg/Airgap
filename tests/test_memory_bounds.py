@@ -105,3 +105,14 @@ async def test_saving_while_chatting_happens_off_the_event_loop(
             break
     assert threads and threads[0] != threading.main_thread().name
     assert [m.text for m in node._message_store.load()] == ["hello"]
+
+
+def test_the_throttle_never_delays_a_new_keep_messages_setting(tmp_path: Path) -> None:
+    node = make_node(tmp_path, "alice")
+    node.config.message_retention_hours = 24 * 365
+    node._messages = [_msg("a week old", age_h=24 * 7), _msg("new")]
+    node._prune_messages(throttle=True)  # (a check just happened)
+    assert len(node._messages) == 2
+    node.config.message_retention_hours = 24  # Settings: keep 1 day
+    node._prune_messages(throttle=True)  # within the minute, yet applied at once
+    assert [m.text for m in node._messages] == ["new"]

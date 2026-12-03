@@ -143,6 +143,7 @@ class MessagingBackend(
         self._message_store = MessageStore()
         self._persist_handle: asyncio.TimerHandle | None = None
         self._pruned_at = 0.0  # monotonic time of the last retention check
+        self._pruned_hours = -1  # the "Keep messages" it was made with (a change: check now)
         self._contact_requests: dict[str, float] = {}
         self._declined_requests: set[str] = set()
         self._dial_tasks: dict[str, asyncio.Task[None]] = {}
@@ -1464,32 +1465,39 @@ class MessagingBackend(
 
     def _prune_messages(self, *, throttle: bool = False) -> None:
         """Drop what "Keep messages" no longer allows (and anything over the
-        cap). ``throttle``: at most once a minute (retention is counted in
-        hours; scanning the whole history on every save and every chat
-        fetch held up the event loop)."""
+        cap), and the chats of contacts deleted over 24 h ago. ``throttle``:
+        the retention scan at most once a minute (retention is counted in
+        hours; scanning the whole history on every save and every chat fetch
+        held up the event loop). The deleted-contact purge always runs."""
         now = time.monotonic()
-        if throttle and len(self._messages) <= MAX_STORED_MESSAGES and now - self._pruned_at < 60:
-            return
-        self._pruned_at = now
-        before = self._messages
-        self._messages = prune_messages_by_retention(
-            self._messages, self.config.message_retention_hours
-        )
-        if len(self._messages) > MAX_STORED_MESSAGES:
-            # (No more than the store keeps: older ones were gone after a restart anyway.)
-            self._messages = self._messages[-MAX_STORED_MESSAGES:]
-        if len(self._messages) != len(before):
-            self._forget_transfers_of(before)
+        if not (
+            throttle and len(self._messages) <= MAX_STORED_MESSAGES
+            and now - self._pruned_at < 60
+            and self._pruned_hours == self.config.message_retention_hours
+        ):
+            self._pruned_at = now
+            self._pruned_hours = self.config.message_retention_hours
+            before = self._messages
+            self._messages = prune_messages_by_retention(
+                self._messages, self.config.message_retention_hours
+            )
+            if len(self._messages) > MAX_STORED_MESSAGES:
+                # (No more than the store keeps: older ones were gone after a restart anyway.)
+                self._messages = self._messages[-MAX_STORED_MESSAGES:]
+            if len(self._messages) != len(before):
+                self._forget_transfers_of(before)
         # A contact deleted over 24 h ago and not added back: their one-to-one
         # chat goes for good (re-adding them later starts fresh). Group chats
         # they took part in stay.
         gone = set(self.trusted.take_expired_removals())
         if gone:
+            before = self._messages
             self._messages = [
                 m for m in self._messages
                 if m.metadata.get("group_id")
                 or not ({m.sender_hash, m.recipient_hash} & gone)
             ]
+            self._forget_transfers_of(before)
             if self._history_enabled():
                 self._message_store.save(self._messages)
 
