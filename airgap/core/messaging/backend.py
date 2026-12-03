@@ -27,7 +27,7 @@ from airgap.core.messaging.paths import PathsMixin
 from airgap.core.messaging.ping import PingMixin
 from airgap.core.messaging.punch import PunchMixin
 from airgap.core.messaging.radio import RadioMixin
-from airgap.core.messaging.store import MessageStore
+from airgap.core.messaging.store import MAX_STORED_MESSAGES, MessageStore
 from airgap.core.messaging.sync import SyncMixin
 from airgap.core.messaging.tor import TorMixin
 from airgap.core.messaging.transfer import TERMINAL, TransferMixin
@@ -142,6 +142,7 @@ class MessagingBackend(
         self._messages: list[ChatMessage] = []
         self._message_store = MessageStore()
         self._persist_handle: asyncio.TimerHandle | None = None
+        self._pruned_at = 0.0  # monotonic time of the last retention check
         self._contact_requests: dict[str, float] = {}
         self._declined_requests: set[str] = set()
         self._dial_tasks: dict[str, asyncio.Task[None]] = {}
@@ -990,13 +991,13 @@ class MessagingBackend(
         *,
         transport: str = "tcp",
     ) -> ChatMessage | None:
-        self.resume_reaching(recipient_hash)  # (you wrote to them: try again)
         """Queue a message and try to deliver it now.
 
         Returns immediately with status ``sent`` (written to an open session)
         or ``pending`` (will be retried when the contact comes online).
         A ``RECEIPT`` from the peer later upgrades the status to ``delivered``.
         """
+        self.resume_reaching(recipient_hash)  # (you wrote to them: try again)
         if not self.trusted.is_trusted(recipient_hash):
             log.warning("Recipient %s not in trusted list", recipient_hash[:8])
             return None
@@ -1237,7 +1238,9 @@ class MessagingBackend(
         ):
             # LAN/VPN: the media lane, as UDP datagrams next to the TCP session.
             return
-        if link.transport == "tcp" and self.tcp_transport:
+        if link.transport == "tcp" and self.tcp_transport and self.tcp_transport.has_datagrams(
+            link.transport_peer_id
+        ):
             tcp, peer_id = self.tcp_transport, link.transport_peer_id
             if tcp.send_datagram(peer_id, body) or self._send_media_halves(
                 body, lambda part: tcp.send_datagram(peer_id, part)
@@ -1436,7 +1439,19 @@ class MessagingBackend(
             return
         if self._persist_handle:
             return
-        self._persist_handle = loop.call_later(0.5, self.save_message_history)
+        self._persist_handle = loop.call_later(0.5, self._save_history_in_background)
+
+    def _save_history_in_background(self) -> None:
+        """The debounced save while chatting: the snapshot here (a few ms),
+        encoding, encryption and the write in a worker thread. On the event
+        loop the whole save of a long history took 30 ms on a desktop and
+        several times that on a phone: a stutter in a call each time."""
+        self._persist_handle = None
+        if not self._history_enabled():
+            return
+        self._prune_messages(throttle=True)
+        seq, items = self._message_store.snapshot(self._messages)
+        asyncio.get_running_loop().run_in_executor(None, self._message_store.write, seq, items)
 
     def save_message_history(self) -> None:
         if self._persist_handle:
@@ -1447,10 +1462,24 @@ class MessagingBackend(
         self._prune_messages()
         self._message_store.save(self._messages)
 
-    def _prune_messages(self) -> None:
+    def _prune_messages(self, *, throttle: bool = False) -> None:
+        """Drop what "Keep messages" no longer allows (and anything over the
+        cap). ``throttle``: at most once a minute (retention is counted in
+        hours; scanning the whole history on every save and every chat
+        fetch held up the event loop)."""
+        now = time.monotonic()
+        if throttle and len(self._messages) <= MAX_STORED_MESSAGES and now - self._pruned_at < 60:
+            return
+        self._pruned_at = now
+        before = self._messages
         self._messages = prune_messages_by_retention(
             self._messages, self.config.message_retention_hours
         )
+        if len(self._messages) > MAX_STORED_MESSAGES:
+            # (No more than the store keeps: older ones were gone after a restart anyway.)
+            self._messages = self._messages[-MAX_STORED_MESSAGES:]
+        if len(self._messages) != len(before):
+            self._forget_transfers_of(before)
         # A contact deleted over 24 h ago and not added back: their one-to-one
         # chat goes for good (re-adding them later starts fresh). Group chats
         # they took part in stay.
@@ -1464,11 +1493,30 @@ class MessagingBackend(
             if self._history_enabled():
                 self._message_store.save(self._messages)
 
+    def _forget_transfers_of(self, before: list[ChatMessage]) -> None:
+        """Messages left the history: their finished transfers go from memory
+        too (they stayed for good before: memory that only grew). Files on
+        disk are untouched."""
+        kept = {id(m) for m in self._messages}
+        still = {m.metadata.get("transfer_id") for m in self._messages}
+        dropped = False
+        for m in before:
+            tid = m.metadata.get("transfer_id")
+            if id(m) in kept or not tid or tid in still:
+                continue
+            transfer = self._transfers.get(tid)
+            if transfer is not None and transfer.state in TERMINAL:
+                self._transfers.pop(tid, None)
+                self._incoming_paths.pop(tid, None)
+                dropped = True
+        if dropped:
+            self._journal_changed()
+
     def get_messages(
         self, *, limit: int = 200, peer: str = "", group: str = ""
     ) -> list[dict[str, Any]]:
         """Newest ``limit`` messages, optionally only one chat (a contact or a group)."""
-        self._prune_messages()
+        self._prune_messages(throttle=True)
         msgs = list(self._messages)
         if group:  # (a file sent to a group shows once: not each member's copy)
             msgs = [

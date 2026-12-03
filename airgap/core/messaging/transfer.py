@@ -46,6 +46,7 @@ import contextlib
 import hashlib
 import hmac
 import shutil
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -286,6 +287,10 @@ class TransferMixin:
         # Unfinished transfers survive a restart (see restore_transfers).
         self._journal_path = data_dir() / "transfers.json"
         self._journal_handle: asyncio.TimerHandle | None = None
+        # Writes may come from a worker thread: one at a time, newest wins.
+        self._journal_lock = threading.Lock()
+        self._journal_seq = 0
+        self._journal_written = 0
         # Copies of files sent from the browser, and folder zips: only needed
         # while their transfer can still run.
         self._copy_dirs = (data_dir() / "uploads", data_dir() / "transfers" / ".zip-temp")
@@ -337,17 +342,45 @@ class TransferMixin:
             self.save_transfer_journal()
             return
         if self._journal_handle is None:
-            self._journal_handle = loop.call_later(JOURNAL_DELAY, self.save_transfer_journal)
+            self._journal_handle = loop.call_later(JOURNAL_DELAY, self._save_journal_in_background)
+
+    def _save_journal_in_background(self: MessagingBackend) -> None:
+        """The debounced save while files move: what to remember is picked
+        here; encoding, encryption and the write happen in a worker thread
+        (on the event loop it took ~37 ms each time, a stutter in a call)."""
+        self._journal_handle = None
+        job = self._journal_snapshot()
+        if job is not None:
+            asyncio.get_running_loop().run_in_executor(None, self._write_journal, *job)
 
     def save_transfer_journal(self: MessagingBackend) -> None:
+        """Now, on this thread (shutdown, tests)."""
         if self._journal_handle:
             self._journal_handle.cancel()
             self._journal_handle = None
+        job = self._journal_snapshot()
+        if job is not None:
+            self._write_journal(*job)
+
+    def _write_journal(self: MessagingBackend, seq: int, data: dict[str, Any] | None) -> None:
+        with self._journal_lock:
+            if seq <= self._journal_written:
+                return  # a newer one is on disk already
+            if data is None:
+                with contextlib.suppress(OSError):
+                    self._journal_path.unlink(missing_ok=True)
+            else:
+                save_json(self._journal_path, data)
+            self._journal_written = seq
+
+    def _journal_snapshot(self: MessagingBackend) -> tuple[int, dict[str, Any] | None] | None:
+        """(sequence, what to write: None deletes the file), or None: nothing to do."""
+        with self._journal_lock:
+            self._journal_seq += 1
+            seq = self._journal_seq
         if not self._history_enabled():
             # "Keep messages: until restart" keeps no trace of files either.
-            with contextlib.suppress(OSError):
-                self._journal_path.unlink(missing_ok=True)
-            return
+            return seq, None
         keep = [
             {**t.to_dict(), "path": str(self._incoming_paths.get(t.id, t.path)),
              "final": str(t.path)}
@@ -371,11 +404,14 @@ class TransferMixin:
             if t.state == TransferState.COMPLETE and t.id in in_chat and t.id not in kept
             and not t.metadata.get("sync")
         ]
-        if keep or history or self._journal_path.exists():
-            save_json(self._journal_path, {
-                "version": 1, "transfers": keep[-MAX_JOURNAL:],
-                "history": history[-MAX_JOURNAL_HISTORY:],
-            })
+        if not (keep or history or self._journal_path.exists()):
+            return None
+        for entry in keep + history:  # (the thread mustn't read dicts the loop changes)
+            entry["metadata"] = dict(entry["metadata"])
+        return seq, {
+            "version": 1, "transfers": keep[-MAX_JOURNAL:],
+            "history": history[-MAX_JOURNAL_HISTORY:],
+        }
 
     def restore_transfers(self: MessagingBackend) -> None:
         """Load the transfers that were unfinished when the app stopped: they

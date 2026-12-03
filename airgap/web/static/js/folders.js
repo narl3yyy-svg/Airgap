@@ -10,7 +10,7 @@ import { openFolderSendPicker, preparing, sendFolderToPeer } from "./transfers.j
 import { copyMessageText, deleteSettingsFolder, isAndroidApp, renderContacts, renderNetworkGraph, saveSettings, stopNetworkAnimation } from "./render.js";
 import { resetMediaZoom, saveTransferFile, setMediaZoom } from "./chat.js";
 import { openSyncModal, peerName } from "./sync.js";
-import { cancelTransfer, closeMediaLightbox, openMediaGallery, openMediaLightbox, renderMediaGallery } from "./media.js";
+import { cancelTransfer, closeMediaLightbox, openMediaGallery, openMediaLightbox, pruneTerminalTransfers, renderMediaGallery } from "./media.js";
 import { settingsPayload } from "./events.js";
 import { androidNetworkState } from "./init.js";
 
@@ -241,6 +241,7 @@ export function wire() {
   });
 
   document.querySelectorAll("[data-update-box]").forEach(wireUpdateBox);
+  startInterval(pruneTerminalTransfers, 60_000);  // (memory: see media.js)
 
   $("#btn-update-restart")?.addEventListener("click", async (e) => {
     e.target.disabled = true;

@@ -1,5 +1,27 @@
 # Airgap Release Notes
 
+## v0.19.1 (2026-12-03)
+
+### Memory and speed
+Measured with a soak test (`scripts/soak_memory.py`): two nodes trading
+messages, files, call media and reconnects, round after round.
+
+- **No more pauses while chatting during a call.** Saving the chat history
+  (and the list of file transfers) blocked the app for ~30–40 ms each time
+  on a desktop, several times that on a phone. Both are now written in the
+  background. The same workload ran **1.75× faster**, and the longest pause
+  went from 2.6 s to 0.7 s.
+- **Half the memory per message** kept in memory (675 → 342 bytes).
+- **Memory that only grew:**
+  - finished file transfers stayed in memory for good, even after their
+    messages expired;
+  - the chat history in memory had no limit (the saved one keeps 20,000
+    messages);
+  - the app page kept every transfer it had seen, one for every file a
+    synced folder moved.
+
+  Memory now levels off.
+
 ## v0.19.0 (2026-12-02)
 
 ### Smoother video calls

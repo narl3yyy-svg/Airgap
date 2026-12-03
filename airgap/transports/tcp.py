@@ -368,6 +368,10 @@ class TCPTransport(Transport):
         """The contact a punched UDP connection was made for (None: any)."""
         return getattr(self._connections.get(peer_id), "expected_hash", None)
 
+    def has_datagrams(self, peer_id: str) -> bool:
+        """The connection can carry unreliable datagrams (UDP)."""
+        return getattr(self._connections.get(peer_id), "send_datagram", None) is not None
+
     def send_datagram(self, peer_id: str, payload: bytes) -> bool:
         """Unreliable delivery where the connection supports it (UDP: call
         media, where late is worse than lost). False: use send()."""

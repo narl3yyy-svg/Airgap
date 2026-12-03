@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -22,7 +23,7 @@ class TransferState(StrEnum):
     CANCELLED = "cancelled"
 
 
-@dataclass
+@dataclass(slots=True)
 class ChatMessage:
     id: str
     sender_hash: str
@@ -33,6 +34,16 @@ class ChatMessage:
     status: str = "sent"  # pending | sent | delivered | not_trusted | failed
     msg_type: str = "text"
     metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # Thousands of messages repeat the same few contact ids and words:
+        # one shared copy of each (a loaded history had its own copy in every
+        # message). With slots: about half the memory per message.
+        self.sender_hash = sys.intern(self.sender_hash)
+        self.recipient_hash = sys.intern(self.recipient_hash)
+        self.transport = sys.intern(self.transport)
+        self.status = sys.intern(self.status)
+        self.msg_type = sys.intern(self.msg_type)
 
     @classmethod
     def create(

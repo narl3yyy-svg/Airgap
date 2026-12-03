@@ -286,11 +286,16 @@ export async function cancelTransfer(transferId) {
   patchTransferBubble(transferId, cancelled);
 }
 
+/** Finished transfers the open chat doesn't show: their state lives in
+ *  their messages. (Every transfer the page ever saw stayed in memory: a
+ *  synced folder alone adds one per file.) Runs every minute. */
 export function pruneTerminalTransfers() {
+  const shown = new Set((state.messageCache || []).map((m) => m.metadata?.transfer_id).filter(Boolean));
   Object.keys(state.transfers).forEach((id) => {
     const st = state.transfers[id]?.state;
-    if (st && TERMINAL_TRANSFER_STATES.has(st)) {
+    if (st && TERMINAL_TRANSFER_STATES.has(st) && !shown.has(id)) {
       delete state.transfers[id];
     }
   });
+  if (state.transferReloads.size > 500) state.transferReloads.clear();
 }
