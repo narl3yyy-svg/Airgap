@@ -346,10 +346,12 @@ async def test_file_over_the_radio_shows_speed_and_time_left(
 @pytest.mark.slow
 async def test_files_over_the_radio_use_most_of_the_line(tmp_path: Any, monkeypatch: Any) -> None:
     """On a realistic 57600-baud radio pair (writes at the line's speed, USB
-    packets of 62 bytes, 3 % of frames lost), a file moves at well over 40 %
-    of the line's 5760 B/s (0.13.5 managed ~30 %; 0.18 ~47 %), and pings stay
-    short. (48 KiB: at ~2.7 KB/s, 64 KiB alone took ~24 s and the test went
-    over 30 s; 32 KiB was too short for a steady average.)"""
+    packets of 62 bytes, 3 % of frames lost), a file moves at over 38 % of the
+    line's 5760 B/s (0.13.5 managed ~30 %; 0.18 and 0.19 ~47 %, 2400-2900 B/s
+    here), and pings stay short. (48 KiB: at ~2.7 KB/s, 64 KiB alone took ~24 s
+    and the test went over 30 s; 32 KiB was too short for a steady average.)
+    The floor leaves room for a slow shared CI machine: 2400 failed there at
+    2391 B/s with the same speed as 0.19.0 here."""
     from scripts.bench_serial_file import RadioBridge
 
     SIZE = 48 * 1024  # noqa: N806
@@ -378,7 +380,7 @@ async def test_files_over_the_radio_use_most_of_the_line(tmp_path: Any, monkeypa
         assert await wait_for(lambda: b._transfers.get(tid) is not None
                               and b._transfers[tid].state.value == "complete", timeout=120)
         speed = SIZE / (time.monotonic() - started)
-        assert speed > 2400, f"{speed:.0f} B/s"
+        assert speed > 2200, f"{speed:.0f} B/s"
         link = a.get_link(b.identities["tcp"].hash_id)
         assert link is not None and (link.rtt_ms or 0) < 2000
     finally:
