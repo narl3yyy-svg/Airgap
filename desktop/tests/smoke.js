@@ -43,7 +43,7 @@ const portFree = (port) => new Promise((res) => {
     page.evaluate(async () => (await fetch("/api/version")).ok));
   const port = Number(new URL(page.url()).port);
   // The desktop app tells the page where a picked file is (sent from there,
-  // no copy): window.airgapDesktop.pathForFile, and nothing else of Node.
+  // no copy): window.airgapDesktop (that, and notifications), nothing else of Node.
   const picked = path.join(data, "picked file.bin");
   fs.writeFileSync(picked, "x".repeat(1024));
   await page.evaluate(() => {
@@ -54,7 +54,8 @@ const portFree = (port) => new Promise((res) => {
     path: window.airgapDesktop?.pathForFile(document.querySelector("#smoke-pick").files[0]),
     keys: Object.keys(window.airgapDesktop || {}), node: typeof require,
   }));
-  if (where.path === picked && where.keys.join() === "pathForFile" && where.node === "undefined") {
+  if (where.path === picked && where.keys.join() === "pathForFile,windowInFront,notify,onNotificationClick"
+      && where.node === "undefined") {
     console.log("ok: a picked file's location is known (sent without a copy); no Node.js in the page");
   } else fail(`desktop file path: ${JSON.stringify(where)}`);
   await ok("live updates (WebSocket) connect through the pinned certificate", () =>
@@ -93,6 +94,34 @@ const portFree = (port) => new Promise((res) => {
   await win.evaluate((w) => w.close());
   await ok("closing the window hides it, node still running", async () =>
     !(await win.evaluate((w) => w.isVisible())) && !(await portFree(port)));
+
+  // Notifications: with the window in the tray, a message shows a system
+  // notification (recorded here instead of shown); clicking it brings the
+  // window back and tells the page which chat.
+  await app.evaluate(({ Notification }) => {
+    globalThis.smokeNotes = [];
+    Notification.prototype.show = function show() { globalThis.smokeNotes.push(this); };
+  });
+  await page.evaluate(() => {
+    window.smokeClicked = "";
+    window.airgapDesktop.onNotificationClick((tag) => { window.smokeClicked = tag; });
+    window.airgapApp.notifyUser("Smoke test", "hello\n  there", { tag: "msg-smoke", inApp: false });
+  });
+  await ok("a message with the window in the tray shows a system notification", () =>
+    app.evaluate(() => {
+      const n = globalThis.smokeNotes[0];
+      return !!n && n.title === "Smoke test" && n.body === "hello there";
+    }), 10000);
+  await app.evaluate(() => globalThis.smokeNotes[0].emit("click"));
+  await ok("clicking the notification shows the window and opens that chat", async () =>
+    (await win.evaluate((w) => w.isVisible()))
+    && (await page.evaluate(() => window.smokeClicked)) === "msg-smoke", 10000);
+  await win.evaluate((w) => w.focus());
+  await page.evaluate(() => window.airgapApp.notifyUser("Smoke test", "in front", { tag: "msg-smoke2", inApp: false }));
+  await new Promise((r) => setTimeout(r, 1000));
+  const shownInFront = await app.evaluate(() => globalThis.smokeNotes.length);
+  if (shownInFront !== 1) fail(`${shownInFront - 1} notification(s) while Airgap was in front`);
+  else console.log("ok: no system notification while you're looking at Airgap");
 
   // Restart (a restored backup / a setting that needs it): exit code 75.
   await win.evaluate((w) => w.show());

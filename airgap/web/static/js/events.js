@@ -1,7 +1,7 @@
 /* Airgap Chat UI: Event wiring; your profile picture. (Split from app.js; see main.js for the load order.) */
 import { $, ask, closeModal, debounce, setupModalClose, state } from "./core.js";
 import { apiDelete, apiGet, apiPost, isPeerLinked, notifyUser, peerByHash, setAvatar, toast } from "./api.js";
-import { androidBridge, closeAddContactModal, findByIp, openAddContactModal, openGroupModal, saveManualContact } from "./groups.js";
+import { androidBridge, closeAddContactModal, findByIp, groupById, openAddContactModal, openGroupModal, saveManualContact, selectGroup } from "./groups.js";
 import { VERIFY_PREFIX, androidHas, closePairModal, copyPairLink, importPairCode, onNfcButton, openPairModal, refreshPairCode, scanPairQr, scanQr, sharePairLink } from "./pairing.js";
 import { announceTransport, closeEditContact, closeVerify, confirmVerify, deleteTrusted, openEditContact, openVerify, postVerify, saveEditContact, sendMessage, submitDeleteChat, submitVerifyCode } from "./contacts.js";
 import { openFolderSendPicker, sendFiles } from "./transfers.js";
@@ -130,6 +130,17 @@ export function settingsPayload(prefix) {
 export function wire() {
 
   /* ── Events ── */
+  // Desktop app: a notification was clicked (the window is already in
+  // front): open the chat it was about.
+  window.airgapDesktop?.onNotificationClick?.((tag) => {
+    const m = /^(msg|unverified|group)-(.+)$/.exec(String(tag || ""));
+    if (!m) return;
+    if (m[1] === "group") {
+      if (groupById(m[2])) selectGroup(m[2]);
+    } else if (peerByHash(m[2])) {
+      selectPeer(m[2], peerByHash(m[2])?.name || "");
+    }
+  });
   window.airgapApp = {
     apiPost,
     toast,

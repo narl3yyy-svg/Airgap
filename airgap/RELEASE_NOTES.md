@@ -1,5 +1,20 @@
 # Airgap Release Notes
 
+## v0.19.2 (2026-12-03)
+
+### Notifications on Windows, macOS and Linux
+- **The desktop app now shows the system's own notifications** for new
+  messages, group messages, calls, contact requests, files and synced
+  folders: Windows' notification center, macOS Notification Center and the
+  Linux desktop's notifications.
+- They come whenever Airgap isn't in front of you: in the tray, minimized,
+  or behind other windows. Before, they came only while the window was
+  fully hidden.
+- **Clicking one brings Airgap up and opens that chat.**
+- A newer message from the same chat replaces the older notification
+  instead of piling up.
+- macOS asks once whether Airgap may show notifications.
+
 ## v0.19.1 (2026-12-03)
 
 ### Memory and speed

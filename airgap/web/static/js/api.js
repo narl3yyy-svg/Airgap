@@ -187,6 +187,25 @@ export function toast(msg, type = "info") {
   setTimeout(() => el.remove(), type === "error" ? 5200 : 3600);
 }
 
+/** The desktop app (Electron): native notifications through its preload. */
+function desktopNotifier() {
+  const d = window.airgapDesktop;
+  return typeof d?.notify === "function" ? d : null;
+}
+
+/** Airgap isn't in front of you: its page is hidden, or (desktop app) its
+ * window is behind other windows, minimized or in the tray. */
+export function outOfSight() {
+  if (document.hidden) return true;
+  const desktop = desktopNotifier();
+  if (!desktop) return false;
+  try {
+    return typeof desktop.windowInFront === "function" ? !desktop.windowInFront() : !document.hasFocus();
+  } catch (_) {
+    return !document.hasFocus();
+  }
+}
+
 // inApp: false for messages (no pop-up over the app: the unread count on
 // the contact shows them; the phone/system notification still comes when
 // the app isn't on screen).
@@ -201,11 +220,23 @@ export function notifyUser(title, body, { tag, silent = false, inApp = true } = 
       androidBridge.showNotification(title || "Airgap", body || "", tag || "");
     } catch (_) { /* ignore */ }
   }
-  if (!hidden || silent) return;
+  if (silent) return;
+  // Desktop app (Windows, macOS, Linux): the system's own notification,
+  // also while the window is open behind others; clicking it opens Airgap.
+  const desktop = desktopNotifier();
+  if (desktop) {
+    if (outOfSight()) {
+      try {
+        desktop.notify(String(title || "Airgap"), String(body || ""), String(tag || ""));
+      } catch (_) { /* ignore */ }
+    }
+    return;
+  }
+  if (!hidden) return;
   if (!("Notification" in window)) return;
   const show = () => {
     try {
-      new Notification(title, { body, tag, icon: "/static/app.css" });
+      new Notification(title || "Airgap", { body, tag });
     } catch (_) { /* ignore */ }
   };
   if (Notification.permission === "granted") {

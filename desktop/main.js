@@ -8,8 +8,8 @@
 // localhost certificate, and stops cleanly when this app closes its stdin.
 "use strict";
 
-const { app, BrowserWindow, Menu, Notification, Tray, desktopCapturer, dialog, nativeImage,
-  session, shell, systemPreferences } = require("electron");
+const { app, BrowserWindow, Menu, Notification, Tray, desktopCapturer, dialog, ipcMain,
+  nativeImage, session, shell, systemPreferences } = require("electron");
 const { spawn } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -405,7 +405,7 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: true,
-      preload: path.join(__dirname, "preload.js"), // (window.airgapDesktop.pathForFile only)
+      preload: path.join(__dirname, "preload.js"), // (window.airgapDesktop: file paths, notifications)
     },
   });
   win.removeMenu?.();
@@ -436,6 +436,11 @@ function createWindow() {
     if (!quitting && info) setTimeout(() => loadPage(), 1000);
   });
   win.on("page-title-updated", (_e, title) => showUnread(title));
+  // The page asks for notifications only while you aren't looking at it.
+  for (const what of ["focus", "blur", "show", "hide", "minimize", "restore"]) {
+    win.on(what, () => setImmediate(tellWindowState));
+  }
+  wc.on("did-finish-load", tellWindowState);
   win.on("close", (event) => {
     if (quitting) return;
     event.preventDefault(); // keep running in the tray / menu bar
@@ -490,6 +495,81 @@ function onReady() {
   loadPage();
   updateTray();
 }
+
+// ── Notifications (messages, calls, contact requests) ──
+//
+// The page asks for one when Airgap isn't in front of you (window hidden in
+// the tray, minimized, or behind other windows). Shown by the system:
+// Windows' Action Center, macOS Notification Center, Linux's notification
+// daemon (libnotify). Clicking one brings the window up and opens the chat.
+
+const NOTIFY_MAX_SHOWN = 20;
+const shownNotes = new Map(); // tag -> Notification (kept: Windows drops click events of collected ones)
+let noteIcon = null;
+
+function notificationIcon() {
+  if (process.platform === "darwin") return undefined; // (macOS shows the app's own icon)
+  if (!noteIcon) noteIcon = nativeImage.createFromPath(path.join(__dirname, "assets", "icon-256.png"));
+  return noteIcon.isEmpty() ? undefined : noteIcon;
+}
+
+function forgetNote(tag, note) {
+  if (shownNotes.get(tag) === note) shownNotes.delete(tag);
+}
+
+function windowInFront() {
+  return !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() && win.isFocused();
+}
+
+function tellWindowState() {
+  if (!win || win.isDestroyed()) return;
+  try {
+    win.webContents.send("airgap:window-state", windowInFront());
+  } catch (_) { /* (page reloading) */ }
+}
+
+function showNotification(title, body, tag) {
+  if (!Notification.isSupported()) return;
+  if (windowInFront()) return; // (you're looking at Airgap: the page shows it already)
+  const key = tag || `note-${Date.now()}`;
+  const old = shownNotes.get(key);
+  if (old) { // (a newer message from the same chat replaces the older one)
+    shownNotes.delete(key);
+    try { old.close(); } catch (_) { /* already gone */ }
+  }
+  while (shownNotes.size >= NOTIFY_MAX_SHOWN) {
+    const [oldestTag, oldest] = shownNotes.entries().next().value;
+    shownNotes.delete(oldestTag);
+    try { oldest.close(); } catch (_) { /* already gone */ }
+  }
+  const note = new Notification({
+    title: title || "Airgap",
+    body,
+    icon: notificationIcon(),
+    silent: false,
+    urgency: tag.startsWith("call-") ? "critical" : "normal", // (Linux)
+  });
+  note.on("click", () => {
+    forgetNote(key, note);
+    showWindow();
+    if (win && !win.isDestroyed()) win.webContents.send("airgap:notification-click", tag);
+  });
+  note.on("close", () => forgetNote(key, note));
+  note.on("failed", (_e, error) => {
+    forgetNote(key, note);
+    log(`Notification failed: ${error}`);
+  });
+  shownNotes.set(key, note);
+  note.show();
+}
+
+ipcMain.on("airgap:notify", (event, title, body, tag) => {
+  // Only Airgap's own page (in its window) may notify.
+  if (!win || win.isDestroyed() || event.sender !== win.webContents) return;
+  if (!sameOrigin(event.senderFrame?.url || "")) return;
+  const text = (v, max) => (typeof v === "string" ? v : "").replace(/\s+/g, " ").trim().slice(0, max);
+  showNotification(text(title, 120), text(body, 300), text(tag, 160));
+});
 
 // ── Tray / menu bar ──
 
