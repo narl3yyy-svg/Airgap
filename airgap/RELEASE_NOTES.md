@@ -35,6 +35,12 @@ On an emulated Wi-Fi link (15 ms, 0.5 % loss):
 - A photo or video now fills its bubble, its corners rounded with it. The
   blue frame around it looked unfinished.
 
+### Radio
+- **After the Wi-Fi drops, both phones move to the radio within seconds.**
+  A radio connection that switched to the Wi-Fi as it came up could leave
+  the radio "still dialing" for up to three minutes, sending no beacons, so
+  the radio wasn't used when the Wi-Fi went.
+
 ## v0.18.9 (2026-12-02)
 
 ### All media in a chat

@@ -30,7 +30,7 @@ import contextlib
 import random
 import time
 from collections import OrderedDict
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from airgap.core.messaging.links import PeerLink
 from airgap.core.protocol import beacon
@@ -59,6 +59,15 @@ RADIO_CHECK_WAIT = 5.0  # a ping over a working radio is answered well within th
 # A beacon can wait on the radio behind a handshake (one message at a time,
 # slow line): one naming us this soon after our session came up may predate it.
 RADIO_SESSION_SETTLE = 120.0
+
+
+def _quiet(task: asyncio.Future[Any]) -> None:
+    """A background serial connect: its failure is logged, never raised."""
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        log.info("Serial connect failed: %s", exc)
 
 
 class RadioMixin:
@@ -363,13 +372,17 @@ class RadioMixin:
 
     def _maybe_dial_radio(self: MessagingBackend, hash_id: str) -> None:
         if hash_id in self._radio_dialing or self.serial_transport is None:
+            log.debug("Radio dial to %s: already dialing", hash_id[:8])
             return
         link = self.get_link(hash_id)
         if self._beats_radio(link):
             self._radio_waiting.pop(hash_id, None)
+            log.debug("Radio dial to %s: not needed (%s)", hash_id[:8],
+                      link.transport if link else "")
             return  # on the radio already, or on the same Wi-Fi/LAN
         waiting = time.monotonic() - self._radio_waiting.get(hash_id, time.monotonic())
         if self._me_hash() > hash_id and waiting < RADIO_DIAL_GRACE:
+            log.debug("Radio dial to %s: their turn (%.1f s)", hash_id[:8], waiting)
             return  # they dial first
         self._radio_dialing.add(hash_id)
         spawn(self._dial_radio(hash_id))
@@ -378,27 +391,48 @@ class RadioMixin:
         from airgap.core.messaging.connect import SERIAL_HANDSHAKE_TTL
 
         try:
+            started = time.monotonic()
             link = self.get_link(hash_id)
             peers = self.serial_transport.peers() if self.serial_transport else []
             log.info("Contact %s in radio range — connecting over serial", hash_id[:8])
-            if link and link.up and peers:
+            # The dial runs in the background (it may wait on this contact's
+            # connect lock, held by a Wi-Fi path switch or a reconnect, or on
+            # a handshake answer a path switch made moot); this loop ends it
+            # as soon as there's a session, whatever the dial is still doing.
+            work: asyncio.Future[Any]
+            upgrading = bool(link and link.up and peers)
+            if upgrading:
                 # Connected over the internet or Tor: open the radio session
                 # alongside; it replaces the current one once it's proven.
-                peer_id = peers[0].peer_id
-                if await self._send_upgrade_handshake(hash_id, peer_id, "serial") is None:
-                    return
+                work = asyncio.ensure_future(
+                    self._send_upgrade_handshake(hash_id, peers[0].peer_id, "serial")
+                )
             else:
-                await self.connect_to_peer(hash_id, transport="serial", force=link is not None)
+                work = asyncio.ensure_future(
+                    self.connect_to_peer(hash_id, transport="serial", force=link is not None)
+                )
+            work.add_done_callback(_quiet)
             deadline = time.monotonic() + SERIAL_HANDSHAKE_TTL
             while time.monotonic() < deadline:
                 link = self.get_link(hash_id)
                 if self._radio_session(hash_id) or (
-                    link and link.handshake_complete and self._beats_radio(link)
+                    link and link.handshake_complete and (
+                        self._beats_radio(link)
+                        # A session made after we dialed: ours, even if it
+                        # moved on to another path between two checks (and
+                        # isn't confirmed there yet).
+                        or link.established >= started
+                    )
                 ):
-                    # (Also when the session went on to a shared Wi-Fi at
-                    # once: a dial still "in progress" would block the next.)
+                    # (A dial still "in progress" would block the next one:
+                    # after the Wi-Fi went, the radio waited out the timeout.)
                     self._radio_waiting.pop(hash_id, None)
                     return
+                if work.done() and (
+                    work.cancelled() or work.exception() is not None
+                    or (upgrading and work.result() is None)
+                ):
+                    return  # the dial failed (logged by _quiet)
                 await asyncio.sleep(0.2)
         except (OSError, ConnectionError, RuntimeError, KeyError, TimeoutError) as exc:
             log.info("Serial connect to %s failed: %s", hash_id[:8], exc)
