@@ -386,6 +386,22 @@ export function wire() {
   $("#media-close")?.addEventListener("click", () => closeModal($("#media-modal")));
   setupModalClose($("#media-modal"), () => closeModal($("#media-modal")));
   document.querySelectorAll('input[name="media-tab"]').forEach((r) => r.addEventListener("change", renderMediaGallery));
+  $("#media-search")?.addEventListener("input", renderMediaGallery);
+  $("#media-search")?.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && e.target.value) { // (first Escape clears the search, the next closes)
+      e.preventDefault();
+      e.stopPropagation();
+      e.target.value = "";
+      renderMediaGallery();
+    }
+  });
+  $("#media-search-clear")?.addEventListener("click", () => {
+    const input = $("#media-search");
+    if (!input) return;
+    input.value = "";
+    renderMediaGallery();
+    input.focus();
+  });
   // Press and hold (phone) or right-click (desktop) a photo, video or file:
   // the same menu as in the chat (Save, Copy, Info, Delete).
   const mediaBody = $("#media-body");

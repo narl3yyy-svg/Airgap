@@ -1,7 +1,7 @@
 {
   "name": "airgap-desktop",
   "productName": "Airgap",
-  "version": "0.19.2",
+  "version": "0.19.3",
   "description": "Airgap desktop app: peer-to-peer, quantum-safe messenger (tray / menu bar app)",
   "main": "main.js",
   "desktopName": "airgap-desktop.desktop",
@@ -29,6 +29,7 @@
     },
     "files": [
       "main.js",
+      "badge.js",
       "preload.js",
       "assets/**",
       "package.json"

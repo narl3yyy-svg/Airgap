@@ -27,15 +27,39 @@ export function chatMediaItems() {
     .sort((a, b) => b.at - a.at);
 }
 
+/** What the media window's search looks through: the name (and its
+ * extension), the kind, sent/received and the date, e.g. "pdf nov 30". */
+function mediaSearchText(x) {
+  const kind = x.kind === "image" ? "photo image picture" : x.kind === "video" ? "video" : x.folder ? "folder" : "file";
+  return `${x.name} ${kind} ${x.out ? "sent" : "received"} ${formatDate(x.at)} ${formatTime(x.at)}`.toLowerCase();
+}
+
+/** Every word of the query must appear (in any order). */
+export function matchesMediaSearch(x, query) {
+  const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const text = mediaSearchText(x);
+  return words.every((w) => text.includes(w));
+}
+
 export function renderMediaGallery() {
   const body = $("#media-body");
   if (!body) return;
   const tab = document.querySelector('input[name="media-tab"]:checked')?.value || "media";
-  const items = chatMediaItems();
+  const query = ($("#media-search")?.value || "").trim();
+  $("#media-search-clear")?.classList.toggle("hidden", !query);
+  const all = chatMediaItems();
+  const items = query ? all.filter((x) => matchesMediaSearch(x, query)) : all;
   const media = items.filter((x) => x.kind === "image" || x.kind === "video");
   const files = items.filter((x) => x.kind !== "image" && x.kind !== "video");
   $("#media-tab-media").textContent = `Photos & videos (${media.length})`;
   $("#media-tab-files").textContent = `Files (${files.length})`;
+  if (query && !(tab === "media" ? media : files).length) {
+    const other = tab === "media" ? files.length : media.length;
+    body.innerHTML = `<p class="media-empty">Nothing matches “${escapeHtml(query)}” here${other
+      ? ` — ${other} in ${tab === "media" ? "Files" : "Photos &amp; videos"}` : ""}.</p>`;
+    return;
+  }
   const url = (tid) => `/api/transfers/${encodeURIComponent(tid)}/file`;
   if (tab === "media") {
     body.innerHTML = media.length
@@ -61,6 +85,8 @@ export function openMediaGallery() {
   if (!state.selectedPeer) return;
   const title = $("#media-title");
   if (title) title.textContent = `Media with ${state.selectedName || "this chat"}`;
+  const search = $("#media-search");
+  if (search) search.value = ""; // (a new chat: a new search)
   renderMediaGallery();
   openModal($("#media-modal"));
 }

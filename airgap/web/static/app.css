@@ -2307,6 +2307,19 @@ mark.search-hit.current { background: #f5a623; color: #0c0e14; }
 .media-window { display: flex; flex-direction: column; gap: 0.7rem; width: min(760px, 100%); max-height: 88vh; }
 .media-window .action-btn { width: auto; }
 .media-tabs { align-self: flex-start; }
+.media-search {
+  display: flex; align-items: center; gap: 0.35rem; padding: 0 0.3rem 0 0.75rem;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elevated);
+}
+.media-search:focus-within { border-color: var(--accent); }
+.media-search input {
+  flex: 1; min-width: 0; background: transparent; border: none; outline: none;
+  color: var(--text); font: inherit; font-size: 0.9rem; padding: 0.5rem 0.25rem;
+}
+.media-search input::-webkit-search-cancel-button { display: none; }
+.media-search .icon-btn.small { width: 28px; height: 28px; }
+.media-search .icon-btn.small svg { width: 16px; height: 16px; }
+.media-search .icon-btn.hidden { display: none; }
 .media-body { flex: 1; min-height: 0; overflow-y: auto; }
 .media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 4px; }
 .media-cell {

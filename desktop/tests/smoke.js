@@ -89,6 +89,25 @@ const portFree = (port) => new Promise((res) => {
   }, port);
   if (typeof own !== "number") fail(`the node's own certificate isn't trusted: ${own}`);
 
+  // Unread messages: the count is drawn on the tray icon (red badge).
+  await app.evaluate(({ Tray }) => {
+    globalThis.smokeTray = [];
+    const real = Tray.prototype.setImage;
+    Tray.prototype.setImage = function setImage(img) {
+      const bmp = img.toBitmap();
+      let red = 0;
+      for (let i = 0; i < bmp.length; i += 4) if (bmp[i + 2] > 200 && bmp[i + 1] < 80 && bmp[i] < 80) red++;
+      globalThis.smokeTray.push({ red, size: img.getSize() });
+      return real.call(this, img);
+    };
+  });
+  await page.evaluate(() => { window.smokeTitle = document.title; document.title = `(3) ${document.title}`; });
+  await ok("an unread count puts a red badge on the tray icon", () =>
+    app.evaluate(() => (globalThis.smokeTray.at(-1)?.red || 0) > 20), 10000);
+  await page.evaluate(() => { document.title = window.smokeTitle; });
+  await ok("no unread messages: the plain tray icon again", () =>
+    app.evaluate(() => globalThis.smokeTray.length >= 2 && globalThis.smokeTray.at(-1).red === 0), 10000);
+
   // Close the window: the app keeps running (tray), the node too.
   const win = await app.browserWindow(page);
   await win.evaluate((w) => w.close());

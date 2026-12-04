@@ -14,6 +14,7 @@ const { spawn } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const { badgeLabel, countFromTitle, drawBadge } = require("./badge");
 
 // Linux on Wayland (KDE Plasma, GNOME): run as an X11 window (XWayland).
 // A native Wayland window isn't told when the desktop minimizes it, so
@@ -323,7 +324,10 @@ function setUpSession() {
     }
     pickScreen().then((source) => callback(source ? { video: source } : {}))
       .catch(() => callback({}));
-  }, { useSystemPicker: true });
+  });
+  // (No useSystemPicker: on macOS 15+ the system's picker replaced this
+  // handler, so Airgap never checked Screen Recording permission, and without
+  // it macOS lets an app see only its own windows: sharing showed just Airgap.)
 }
 
 /** Linux on Wayland (KDE Plasma, GNOME): the system's own picker (the
@@ -334,29 +338,39 @@ function onWayland() {
 }
 
 /** macOS: sharing the screen needs Screen Recording permission. Without it
- * macOS only lets an app capture its own windows (you'd only see Airgap). */
+ * macOS only lets an app capture its own windows (you'd only see Airgap,
+ * even sharing the entire screen). Asks before the first share. */
 async function macScreenAllowed() {
   if (process.platform !== "darwin") return true;
   const status = systemPreferences.getMediaAccessStatus("screen");
   if (status === "granted") return true;
-  // (Asking for sources once puts Airgap in the Screen Recording list.)
-  try { await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 1, height: 1 } }); } catch (_) { /* ignore */ }
-  const { response } = await dialog.showMessageBox(win && !win.isDestroyed() ? win : undefined, {
-    type: "info",
+  const parent = win && !win.isDestroyed() ? win : undefined;
+  const firstTime = status === "not-determined";
+  const { response } = await dialog.showMessageBox(parent, {
+    type: "question",
     title: "Allow screen sharing",
-    message: "Airgap needs permission to share your screen",
-    detail: "Open System Settings → Privacy & Security → Screen & System Audio Recording, "
-      + "turn on Airgap, then quit Airgap (from the menu bar icon) and open it again.\n\n"
-      + "Until then macOS only lets Airgap show its own window. After installing an Airgap "
-      + "update you may have to turn it off and on again there.",
-    buttons: ["Open System Settings", "Cancel"],
+    message: "Allow Airgap to see your screen and other apps' windows?",
+    detail: "macOS needs your permission before Airgap can share your screen or another "
+      + "app's window in a call. Until then it only shows Airgap's own window.\n\n"
+      + (firstTime
+        ? "Click Allow, then turn on Airgap in the list macOS shows "
+        : "Click Allow to open System Settings, then turn on Airgap ")
+      + "(Privacy & Security → Screen & System Audio Recording). macOS then asks to quit "
+      + "and reopen Airgap: do that, and share again.\n\n"
+      + "After an Airgap update you may need to turn it off and on again there.",
+    buttons: ["Allow…", "Not now"],
     defaultId: 0,
     cancelId: 1,
     noLink: true,
   });
-  if (response === 0) {
-    shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
-  }
+  if (response !== 0) return false;
+  // Asking for sources makes macOS show its own permission prompt (the first
+  // time) and puts Airgap in the Screen Recording list.
+  try {
+    await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 1, height: 1 } });
+  } catch (_) { /* ignore */ }
+  if (systemPreferences.getMediaAccessStatus("screen") === "granted") return true;
+  shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
   return false;
 }
 
@@ -586,22 +600,69 @@ function remindTray() {
   }).show();
 }
 
+let shownBadge = null;
 function showUnread(title) {
-  const m = /^\((\d+\+?)\)/.exec(title || "");
-  const count = m ? m[1] : "";
-  if (process.platform === "darwin") app.dock?.setBadge(count);
+  const count = countFromTitle(title);
+  const label = badgeLabel(count);
+  if (process.platform === "darwin") app.dock?.setBadge(label);
   else if (win && count && !win.isFocused()) win.flashFrame(true);
   tray?.setToolTip(count ? `Airgap — ${count} unread` : "Airgap");
+  if (label === shownBadge) return;
+  shownBadge = label;
+  if (process.platform === "linux") {
+    try {
+      app.setBadgeCount(count); // (launchers that show a count, where supported)
+    } catch (_) { /* not supported here */ }
+  }
+  if (process.platform === "darwin") {
+    tray?.setTitle(label ? ` ${label}` : ""); // (the number beside the menu bar icon)
+    return;
+  }
+  tray?.setImage(trayImage(label));
+  if (process.platform === "win32" && win && !win.isDestroyed()) {
+    win.setOverlayIcon(label ? badgeOnly(label) : null, label ? `${count} unread` : "");
+  }
 }
 
-function trayImage() {
+/** A PNG asset with the badge drawn in (size × size pixels). */
+function badgedAsset(file, size, label) {
+  const img = nativeImage.createFromBuffer(fs.readFileSync(path.join(__dirname, "assets", file)));
+  const s = img.getSize();
+  const base = s.width === size && s.height === size ? img : img.resize({ width: size, height: size });
+  const buf = Buffer.from(base.toBitmap());
+  drawBadge(buf, size, label);
+  return nativeImage.createFromBitmap(buf, { width: size, height: size });
+}
+
+/** Windows taskbar overlay: just the badge (16 × 16). */
+function badgeOnly(label) {
+  const buf = Buffer.alloc(16 * 16 * 4);
+  drawBadge(buf, 16, label, { full: true });
+  return nativeImage.createFromBitmap(buf, { width: 16, height: 16 });
+}
+
+function trayImage(label = "") {
   if (process.platform === "darwin") {
     const img = nativeImage.createFromPath(path.join(__dirname, "assets", "trayTemplate.png"));
     img.setTemplateImage(true);
     return img;
   }
-  return nativeImage.createFromPath(path.join(__dirname, "assets", "tray@2x.png"))
-    .resize({ width: 16, height: 16 });
+  if (!label) {
+    return nativeImage.createFromPath(path.join(__dirname, "assets", "tray@2x.png"))
+      .resize({ width: 16, height: 16 });
+  }
+  try {
+    if (process.platform === "linux") {
+      // (The panel scales the icon to its own size: 32 px keeps the digits sharp.)
+      return badgedAsset("tray@2x.png", 32, label);
+    }
+    const img = badgedAsset("tray.png", 16, label);
+    img.addRepresentation({ scaleFactor: 2, buffer: badgedAsset("tray@2x.png", 32, label).toPNG() });
+    return img;
+  } catch (e) {
+    log(`Couldn't draw the unread badge: ${e.message}`);
+    return trayImage("");
+  }
 }
 
 function loginItemOpen() {
@@ -614,7 +675,7 @@ function loginItemOpen() {
 
 function updateTray() {
   if (!tray) {
-    tray = new Tray(trayImage());
+    tray = new Tray(trayImage(shownBadge || ""));
     tray.setToolTip("Airgap");
     tray.on("click", () => showWindow()); // (Windows: a click opens the window)
   }

@@ -1,5 +1,29 @@
 # Airgap Release Notes
 
+## v0.19.3 (2026-12-03)
+
+### Unread count on the tray icon
+- **The tray icon shows how many messages are unread:** a red badge with
+  the number (up to "9+") on Windows and Linux, and the number beside the
+  menu bar icon on macOS.
+- On Windows the taskbar button shows the badge too; the macOS Dock shows
+  the count as before.
+
+### Screen sharing on macOS
+- **Airgap now asks for permission to see your screen and other apps'
+  windows** before your first share, and takes you to the right page in
+  System Settings. Before, macOS's own picker skipped that check, and
+  without the permission the share showed only Airgap's window, even with
+  "entire screen" picked.
+- Once you turn Airgap on there, macOS asks to quit and reopen it. After
+  that you can share the entire screen or any window.
+
+### Search in the media window
+- **Search a chat's photos, videos and files** by name, type ("pdf",
+  "video", "photo") or date ("nov 30"). The tab counts follow the search,
+  and an empty tab says how many matches the other tab has.
+- Escape clears the search first, then closes the window.
+
 ## v0.19.2 (2026-12-03)
 
 ### Notifications on Windows, macOS and Linux
