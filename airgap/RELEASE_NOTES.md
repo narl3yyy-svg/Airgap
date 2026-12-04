@@ -1,5 +1,67 @@
 # Airgap Release Notes
 
+## v0.19.8 (2026-12-04)
+
+### Calls connect on radios that send one way at a time
+- **"Call could not connect" on a serial radio.** While a call connects,
+  both sides send a connection check every 50 ms. On a radio that sends one
+  way at a time with nothing in it that keeps two transmissions apart (many
+  LoRa bridges), the two sides' checks destroyed each other on the air and
+  the call gave up after 15 seconds, every time. A slow line now carries
+  one check a second for each pair of addresses, at moments the two sides
+  don't share, and what a call sends besides the voice waits for the gap
+  after a packet of the other side. In our tests on a simulated radio of
+  that kind, 0.19.7 never connected; 0.19.8 connects, mostly within 7 to
+  25 seconds, now and then only after 40. Voice on such a radio is still
+  rough (it has nothing that keeps two transmissions apart); on radios that
+  take turns by themselves (SiK and the like) and on cables, call quality
+  is what it was.
+- **Less delay on a radio that gets about 2 KB/s across.** Such a radio
+  measured a little over 2 KB/s now and then, and the call then took 60 ms
+  voice packets, which arrived 0.6 to 0.7 s late; 120 ms packets arrive
+  0.35 to 0.5 s late. The shorter packets now start at 2.2 KB/s.
+- **The screen no longer goes stale after a call over the radio.** After
+  the first radio call, the app's own status request failed every time:
+  the connection line, the ping and the serial figures stopped updating
+  until the app was restarted.
+
+### Files over a noisy radio
+- **File pieces share turns.** The few packets a piece still missed went
+  in a turn of their own, each costing a wait for its answer; they now go
+  with the next piece's packets, and the last few go twice.
+- **The speed shown isn't "waiting…" between pieces.** Over a radio a file
+  moves a whole piece at a time (every 10 to 30 seconds on a slow or noisy
+  one); the speed was measured over 8 seconds and read zero in between.
+- **The link doesn't slow down for collisions.** Packets lost at the end of
+  a short turn were taken for an overfilled radio buffer and the pace was
+  cut; on a radio without its own medium access they are mostly collisions
+  with the other side's packets. Only a long turn's losses count now (this
+  also makes calls connect sooner on such radios). A turn measured over a
+  few packets no longer raises the rate either: they arrive in one or two
+  of the radio's own packets and make the line look faster than it is.
+- In our tests on simulated radios that lose one packet in six, the link
+  itself carries file data 15 to 30 % faster. A radio that loses that much
+  gets a third of its speed across at best.
+
+### The ping figure
+- **A ping of several seconds that never came down.** On a radio only one
+  side pings. The other had measured once, while the session was set up
+  (seconds), and kept averaging that into the figure it showed. A
+  measurement older than 45 seconds is no longer used, and the side that
+  doesn't ping shows the other's figure as soon as it arrives.
+
+### Same Wi-Fi, still "Connecting"
+- **An address on your own network is tried again after 20 seconds**, not
+  5 minutes, when it didn't answer once (a phone that was asleep).
+  Before, the two stayed on Tor next to each other for minutes.
+- **Check connection reconnects.** An address that answers the check is
+  dialed again at once, whatever happened to it before.
+
+### Chat header
+- **Only the ping.** "Encrypted · Online" is gone from the top of a chat:
+  the green dot says online (grey: offline), everything is encrypted, and
+  on a phone the words pushed the ping off the screen.
+
 ## v0.19.7 (2026-12-04)
 
 (There is no 0.19.6: it was tagged but never published.)

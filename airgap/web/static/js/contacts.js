@@ -501,10 +501,10 @@ export function refreshPeerStatus(hashId) {
   const latency = formatLatency(hashId);
   updateChatTransportBadge(hashId, linked);
   if ((linked || inTransferCooldown(hashId)) && latency) {
-    updatePeerStatus(`Encrypted · Online · ${latency}`);
+    updatePeerStatus(latency);  // (the green dot says online; everything is encrypted)
     setStatusDot("status-dot online");
   } else if (linked || inTransferCooldown(hashId)) {
-    updatePeerStatus("Encrypted · Online");
+    updatePeerStatus("");
     setStatusDot("status-dot online");
   } else if (state.connectPending.has(hashId)) {
     updatePeerStatus("Connecting…");

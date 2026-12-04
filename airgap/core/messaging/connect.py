@@ -27,6 +27,7 @@ from airgap.core.protocol.messages import MessageType, build_header, decode_payl
 from airgap.core.protocol.signed import verify_identity_binding
 from airgap.core.trusted import TrustedPeer
 from airgap.utils.logging import get_logger
+from airgap.utils.network import same_network
 from airgap.utils.wan import resolve_wan_endpoint, validate_wan_port
 
 if TYPE_CHECKING:
@@ -63,6 +64,9 @@ STRANGER_HANDSHAKES_PER_MINUTE = 20  # from non-contacts, all connections togeth
 REKEY_RETRY = 300.0  # seconds before a re-key that got no answer is tried again
 
 DIAL_HOLD = 300.0  # an address that times out or is blocked here rests this long
+# …but one on a network we are on ourselves (the same Wi-Fi) only this long:
+# a phone that was asleep, or still joining the Wi-Fi, answers a moment later.
+DIAL_HOLD_NEAR = 20.0
 SERIAL_HANDSHAKE_TTL = 180.0
 # Over Tor a handshake (~9 KiB each way) takes several circuit round trips; a
 # second try before the first is answered would replace our key half.
@@ -421,11 +425,14 @@ class ConnectMixin:
                 return await transport.connect(host, port, timeout=timeout), host, port
             except (OSError, TimeoutError, ConnectionError) as exc:
                 refused = isinstance(exc, ConnectionRefusedError)  # (up, but Airgap isn't: retry)
+                rest = ""
                 if not refused:
-                    held[(host, port)] = time.monotonic() + DIAL_HOLD
+                    near = same_network(host)
+                    held[(host, port)] = time.monotonic() + (DIAL_HOLD_NEAR if near else DIAL_HOLD)
+                    rest = (f" — not tried again for {DIAL_HOLD_NEAR:.0f} s" if near
+                            else f" — not tried again for {DIAL_HOLD / 60:.0f} min")
                 log.info("TCP connect to %s:%s failed: %s%s", host, port,
-                         exc or type(exc).__name__,
-                         "" if refused else f" — not tried again for {DIAL_HOLD / 60:.0f} min")
+                         exc or type(exc).__name__, rest)
                 return "", host, port
 
         tasks = [asyncio.create_task(one(i, h, p)) for i, (h, p) in enumerate(candidates)]

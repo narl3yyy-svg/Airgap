@@ -324,9 +324,16 @@ async def test_call_audio_goes_as_radio_datagrams(
     assert all(h == (ah, 49152, 49153, h[3]) and h[3] in voices for h in heard)
     # One radio packet each, never resent (what the line can't carry in time
     # is dropped: a call must not fall behind).
+    # (The last ones may still wait for the line, paced at the radio's rate.)
+
+    def accounted() -> int:
+        now = a.serial_transport.link_stats()  # type: ignore[union-attr]
+        return (now["datagrams_out"] - before["datagrams_out"]
+                + now["datagrams_dropped"] - before["datagrams_dropped"])
+
+    assert await wait_for(lambda: accounted() == len(voices), timeout=5)
     after = a.serial_transport.link_stats()
     sent = after["datagrams_out"] - before["datagrams_out"]
-    assert sent + after["datagrams_dropped"] - before["datagrams_dropped"] == len(voices)
     assert sent >= len(heard) >= 3
     config = await a.call_ice_config(b.identities["tcp"].hash_id)
     assert config is not None and config["narrow"] is True

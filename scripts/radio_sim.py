@@ -70,6 +70,13 @@ RADIOS = {
     "cable-fast": Radio("cable-fast", baud=460800, air_rate=1e9, air_overhead=0.0,
                         max_packet=64, duplex="full", turnaround=0.0, buffer=1 << 20, loss=0.0,
                         latency=0.001),
+    # A LoRa serial bridge at the edge of its range: one packet in six is lost.
+    "lora-noisy": Radio("lora-noisy", air_rate=4200.0, air_overhead=0.020, max_packet=240,
+                        gather=0.004, duplex="raw", turnaround=0.008, buffer=2048, loss=0.16,
+                        latency=0.004),
+    # The same losses on a radio that takes turns by itself.
+    "tdm-noisy": Radio("tdm-noisy", air_rate=4200.0, air_overhead=0.010, max_packet=240,
+                       duplex="tdm", turnaround=0.010, buffer=2048, loss=0.16, latency=0.004),
     # A noisy full-duplex link (ESP-NOW / Bluetooth bridges at the edge of range).
     "noisy": Radio("noisy", air_rate=20000.0, air_overhead=0.002, max_packet=200,
                    duplex="full", turnaround=0.0, buffer=4096, loss=0.10, latency=0.02),

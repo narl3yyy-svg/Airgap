@@ -91,12 +91,14 @@ async def run(radio: str, args: argparse.Namespace) -> dict[str, Any]:
             for node, peer in ((a, bh), (b, ah)):
                 link = node.get_link(peer)
                 assert link is not None
-                link.metadata.pop("compact_media", None)
+                link.scratch.pop("compact_media", None)
                 node._handle_media_hello = lambda _l, _b: None  # type: ignore[method-assign]
                 node._legacy_media = True  # type: ignore[attr-defined]
 
         result: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         kinds: dict[str, dict[str, list[int]]] = {"a": {}, "b": {}}
+        arrived: dict[str, dict[str, list[int]]] = {"a": {}, "b": {}}
+        trace: list[tuple[float, str, str, str, int]] = []  # (--trace: every packet)
 
         def count(node: MessagingBackend, side: str) -> None:
             send = getattr(node, "_send_radio_media", None)
@@ -116,9 +118,25 @@ async def run(radio: str, args: argparse.Namespace) -> dict[str, Any]:
                 got = kinds[side].setdefault(kind, [0, 0])
                 got[0] += 1
                 got[1] += len(payload)
+                trace.append((time.monotonic(), side, "out", kind, len(payload)))
                 send(link, src, dst, payload)
 
             node._send_radio_media = counted  # type: ignore[method-assign]
+            relay = node.call_relay
+            if relay is not None:
+                deliver = relay.deliver
+
+                def delivered(hash_id: str, src: int, dst: int, packet: bytes) -> Any:
+                    first = packet[0] if packet else 255
+                    kind = ("stun-req" if packet[:2] == b"\x00\x01" else "stun" if first < 4
+                            else "dtls" if 20 <= first < 64 else "media")
+                    got = arrived[side].setdefault(kind, [0, 0])
+                    got[0] += 1
+                    got[1] += len(packet)
+                    trace.append((time.monotonic(), side, "in", kind, len(packet)))
+                    return deliver(hash_id, src, dst, packet)
+
+                relay.deliver = delivered  # type: ignore[method-assign]
 
         count(a, "a")
         count(b, "b")
@@ -202,6 +220,14 @@ async def run(radio: str, args: argparse.Namespace) -> dict[str, Any]:
             res["line"]["b_packets"] = {k: b1[k] - b0[k] for k in
                                         ("datagrams_out", "messages_out", "resent")}
         res["air"] = bridge.stats()
+        if args.trace and trace:
+            t0 = trace[0][0]
+            with open(args.trace, "w") as f:
+                for at, side, way, kind, size in trace:
+                    f.write(f"{at - t0:8.3f} {side} {way:3} {kind:8} {size}\n")
+        if res.get("error"):  # what each browser sent, and what reached it
+            res["sent"], res["arrived"] = kinds, arrived
+            res["line_stats"] = {"a": line_stats(a), "b": line_stats(b)}
         if res.get("error") and proc.stdout is not None:
             proc.terminate()
             print(proc.communicate(timeout=10)[0][-3000:], file=sys.stderr)
@@ -236,6 +262,7 @@ async def main() -> None:
                     help="an address of this machine the browser reaches the relays at "
                          "(when the app can't see the interfaces itself: a network namespace)")
     ap.add_argument("--out", default="")
+    ap.add_argument("--trace", default="", help="write every call packet's time to this file")
     args = ap.parse_args()
     for radio in args.radios:
         line = json.dumps(await run(radio, args))

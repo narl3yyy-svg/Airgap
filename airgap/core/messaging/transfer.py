@@ -98,6 +98,10 @@ RX_BUFFER_TOTAL = 128 * 1024 * 1024  # …and for all incoming files together
 RX_AHEAD_ENTRIES = 4096  # early chunks kept per file (tiny chunks cost more than their bytes)
 SPEED_WINDOW = 8.0  # the speed shown is measured over this many seconds…
 SPEED_MIN_SPAN = 1.0  # …once at least this much has been seen
+# Over a radio the bytes move in steps (a whole piece at a time, every 10 to
+# 30 s on a slow or noisy one): the window then covers a few steps, or the
+# speed would read 0 ("waiting…") between them.
+SPEED_STEPS, SPEED_WINDOW_MAX = 2.5, 120.0
 PROGRESS_TICK = 1.0  # moving transfers are refreshed this often
 ACK_BYTES = 1024 * 1024  # confirm at least every MiB written…
 ACK_INTERVAL = 0.1  # …and never leave newer bytes unconfirmed longer than this
@@ -280,6 +284,8 @@ class TransferMixin:
         self._transfer_cooldown_until: dict[str, float] = {}
         self._transfer_progress_emit: dict[str, float] = {}
         self._speed_samples: dict[str, deque[tuple[float, int]]] = {}
+        # (when the bytes last moved, and how long after the move before)
+        self._speed_steps: dict[str, tuple[float, float]] = {}
         self._progress_task: asyncio.Task[None] | None = None
         self._reject_sent_at: dict[str, float] = {}
         # Outgoing offers not yet accepted: transfer id -> (sent at, tries).
@@ -660,9 +666,17 @@ class TransferMixin:
         samples = self._speed_samples.setdefault(transfer.id, deque())
         if samples and transfer.offset < samples[-1][1]:
             samples.clear()  # resent from the last confirmed byte
+            self._speed_steps.pop(transfer.id, None)
+        window = SPEED_WINDOW
+        if samples and transfer.offset != samples[-1][1]:
+            moved_at, _step = self._speed_steps.get(transfer.id, (samples[0][0], 0.0))
+            self._speed_steps[transfer.id] = (now, now - moved_at)
+        if transfer.id in self._speed_steps:
+            window = min(SPEED_WINDOW_MAX, max(
+                window, SPEED_STEPS * self._speed_steps[transfer.id][1]))
         if not samples or transfer.offset != samples[-1][1] or now - samples[-1][0] >= 1.0:
             samples.append((now, transfer.offset))
-        while len(samples) > 2 and now - samples[1][0] >= SPEED_WINDOW:
+        while len(samples) > 2 and now - samples[1][0] >= window:
             samples.popleft()
         start, start_offset = samples[0]
         if now - start >= SPEED_MIN_SPAN:
@@ -682,6 +696,7 @@ class TransferMixin:
         else:
             transfer.speed_bps = 0.0
             self._speed_samples.pop(transfer.id, None)
+            self._speed_steps.pop(transfer.id, None)
         if terminal:
             self._transfer_progress_emit.pop(transfer.id, None)
         if terminal or force:

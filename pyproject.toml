@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "airgap"
-version = "0.19.7"
+version = "0.19.8"
 description = "Fast, secure peer-to-peer communication and file transfer over Serial (USB) and TCP/IP"
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }

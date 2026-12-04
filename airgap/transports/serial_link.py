@@ -77,7 +77,7 @@ MAX_PARTS = 1024
 MAX_MESSAGE = MAX_PARTS * FRAG
 GIVE_UP = 120.0  # a message with no progress this long is dropped (the session retries)
 MIN_RATE = 60.0  # bytes/s (the slowest LoRa settings)
-ACK_MIN_WAIT, ACK_MAX_WAIT = 0.6, 20.0
+ACK_MIN_WAIT, ACK_MAX_WAIT = 0.4, 20.0
 RTT_GUESS_MAX = 3.0
 FLOOR_TIME = 0.1  # s after answering a turn in which our messages go out at once…
 DEFER_MIN = 0.2  # …while the other side waits at least this long before its next file turn
@@ -88,11 +88,22 @@ TURN_TIME = 1.5  # s of sending per turn: then we wait for the answer and the ot
 # message, call setup or ping that comes up meanwhile cuts such a turn short.
 TURN_TIME_BULK = 3.0
 TURN_MIN, WINDOW = 8, 255  # packets per turn, at least / at most
+RATE_MIN_PACKETS, RATE_MIN_BYTES = 4, 300  # a turn this long says how fast the line is
 TURN_MESSAGES, TURN_BYTES = 8, 2048  # small messages that may share a turn
+# File pieces on their way together: the packets one still misses go in a turn
+# with the next piece's (a turn of their own, for a few packets, would cost a
+# whole wait for its answer). The receiver keeps 8 unfinished messages.
+BULK_TOGETHER = 3
+RESEND_TWICE = 4  # a turn of this few packets, all sent before, carries each twice
 # Pace: the rate the receiver saw packets arrive (the radio's real air rate),
 # probing a little above it now and then to find out when more fits.
 PACE_GAINS = (1.15, 0.9, 0.97, 0.97, 0.97, 0.97, 0.97, 0.97)
 RATE_SAMPLES = len(PACE_GAINS)
+# Losses at the end of a turn shorter than this aren't taken for an
+# overfilled radio (on one without its own medium access they are mostly
+# collisions with the other side's packets: slowing down doesn't help).
+TAIL_MIN_PACKETS = 24
+RATE_SURE_PACKETS = 16  # a shorter turn's rate can't raise what we take the line to carry
 BATCH = 8  # packets per write at most (each write is a USB transfer)…
 BATCH_TIME = 0.12  # …and about this much air time: a radio's small buffer isn't flooded
 QUEUE_MAX = 256
@@ -108,6 +119,24 @@ VOICE_HOLD_MAX = 3.0  # …this long at most before it takes one (short) turn an
 DATAGRAM_LOW_MAX_WAIT = 1.0
 SMALL_PACKET_SHARE = 0.8
 SHARED_AIR_BELOW = 0.6  # of the serial line's speed: slower than that is a radio's air
+# Taking turns with voice. A radio this slow may send one way at a time with
+# nothing in it that keeps two transmissions apart (LoRa bridges): two
+# packets on the air at once are both lost, and a radio only knows the other
+# one sends once a whole packet has arrived. So while the other side sends
+# voice, ours goes right after one of its packets has arrived (the air is
+# free until its next one), not at any moment.
+SLOT_BELOW = 12000  # bytes/s: lines slower than this take turns
+SLOT_STREAM = (3, 0.6)  # this many packets of theirs within this many seconds: they talk
+SLOT_WINDOW = 0.03  # s after a packet of theirs arrived in which ours goes
+SLOT_PERIOD = 0.12  # s between their packets, until measured
+SLOT_DENSE = 0.08  # s between their packets or less: a stream voice of ours waits behind
+SLOT_PERIOD_MIN, SLOT_PERIOD_MAX = 0.04, 0.25
+SLOT_TIMEOUT = (1.3, 2.0)  # periods without a packet of theirs: they stopped (random)
+# Nothing heard from them: what a call sends besides voice starts at random
+# times (both sides' at the same moments would meet on the air every time).
+BLIND_JITTER_LOW = 0.3  # s at most
+ANSWER_HOLD = 0.5  # s after a turn of ours: datagrams wait for its answer this long at most
+EXCHANGE_IDLE = 1.0  # s without a turn: the message crossing in turns has stalled
 
 
 @dataclass
@@ -165,6 +194,7 @@ class _Sending:
     def __init__(self, item: _Outgoing, msg_id: int, frag: int) -> None:
         self.item = item
         self.msg_id = msg_id
+        self.frag = frag
         message = item.message
         self.parts = [message[i : i + frag] for i in range(0, len(message), frag)] or [b""]
         self.count = len(self.parts)
@@ -211,6 +241,18 @@ class SerialLink:
         self._datagram_ready = asyncio.Event()
         self._datagram_at = 0.0  # monotonic time a datagram was last queued
         self._line_free = 0.0  # monotonic time what we wrote will have left the line
+        # Their datagrams (see SLOT_BELOW): when the last one arrived, how far
+        # apart they come, whether we used the gap after it, and how long
+        # without one means they stopped.
+        self._peer_dg_at = -1e9
+        self._peer_dg_period = SLOT_PERIOD
+        self._dg_period = SLOT_PERIOD  # s between voice packets of ours
+        self._slot_used = False
+        self._slot_timeout = SLOT_TIMEOUT[1] * SLOT_PERIOD
+        self._peer_dg_times: deque[float] = deque(maxlen=8)
+        self._answer_due = 0.0  # monotonic time until which the answer to our turn is awaited
+        self._rtt_known = False  # an answer to a turn was timed
+        self._turn_at = 0.0  # monotonic time of our last turn
         self._tasks: list[asyncio.Task[None]] = []
         self._next_id = random.getrandbits(16)
         self._acked: dict[int, set[int]] = {}
@@ -355,9 +397,93 @@ class SerialLink:
         self._line_free = max(now, self._line_free) + size / self.our_share()
 
     def _heard(self, size: int) -> None:
-        """A voice packet came in (see :meth:`our_share`)."""
-        self._heard_recent.append((time.monotonic(), size))
+        """A voice packet came in (see :meth:`our_share`): the air is free
+        until their next one."""
+        now = time.monotonic()
+        self._heard_recent.append((now, size))
         self._heard_bytes += size
+        apart = now - self._peer_dg_at
+        if 0.015 <= apart <= 2 * SLOT_PERIOD_MAX:
+            period = 0.8 * self._peer_dg_period + 0.2 * apart
+            self._peer_dg_period = max(SLOT_PERIOD_MIN, min(SLOT_PERIOD_MAX, period))
+        self._peer_dg_at = now
+        self._peer_dg_times.append(now)
+        self._slot_used = False
+        self._slot_timeout = random.uniform(*SLOT_TIMEOUT) * self._peer_dg_period
+        if self._datagrams or self._datagrams_low:
+            self._datagram_ready.set()
+
+    def takes_turns(self) -> bool:
+        """A line slow enough to be a radio that sends one way at a time."""
+        return self.line_rate() < SLOT_BELOW
+
+    def _exchange_active(self, now: float) -> bool:
+        """A reliable message is on its way, either way: the two sides take
+        turns (a burst, its answer), and each knows when the other listens."""
+        if self._sending and now - self._turn_at < EXCHANGE_IDLE:
+            return True
+        return bool(self._incoming) and now - self._rx_turn_last < EXCHANGE_IDLE
+
+    async def _flush_datagrams(self) -> None:
+        """Our turn or our answer goes out now: what waits of the call goes
+        right with it (one transmission; the other side is listening)."""
+        if not self.takes_turns() or not (self._datagrams or self._datagrams_low):
+            return
+        now = time.monotonic()
+        packets = []
+        for queue, limit in ((self._datagrams, DATAGRAM_MAX_WAIT),
+                             (self._datagrams_low, DATAGRAM_LOW_MAX_WAIT)):
+            while queue:
+                queued, packet = queue.popleft()
+                if now - queued > limit:
+                    self.stats.datagrams_dropped += 1
+                else:
+                    packets.append(packet)
+        if not packets:
+            return
+        data = b"".join(packets)
+        async with self._write_lock:
+            await self._write(data)
+        self._wrote(len(data))
+        self.stats.bytes_out += len(data)
+        self.stats.datagrams_out += len(packets)
+
+    def _peer_talking(self, now: float) -> bool:
+        """They are sending voice right now (packet after packet), not just
+        one packet now and then."""
+        count, within = SLOT_STREAM
+        times = self._peer_dg_times
+        return (
+            now - self._peer_dg_at < self._slot_timeout
+            and len(times) >= count and now - times[-count] < within
+        )
+
+    def _datagram_hold(self, now: float, low: bool) -> bool:
+        """This datagram has to wait for the air. ``low`` (not voice) also
+        stays out of the way of messages; voice doesn't wait for those (it
+        would be too old afterwards)."""
+        if not self.takes_turns():
+            return False
+        if low and (
+            self._rx_turn_bytes  # they are in the middle of a turn (answered at its end)
+            or now < self._answer_due  # the answer to our turn is on its way
+            # A message is crossing in turns and answers: ours go with our
+            # next turn or answer (_flush_datagrams), when they listen.
+            or self._exchange_active(now)
+        ):
+            return True
+        if not self._peer_talking(now):
+            return False
+        if not low:
+            # Voice waits only for a stream as dense as ours (theirs then
+            # leaves a gap after each packet, soon): behind a packet now and
+            # then it would pile up, and it never waits long.
+            if self._peer_dg_period > max(SLOT_DENSE, 1.5 * self._dg_period):
+                return False
+            if self._datagrams and now - self._datagrams[0][0] > 1.5 * self._peer_dg_period:
+                return False
+        # Right after a packet of theirs (once), else their next one.
+        return self._slot_used or now - self._peer_dg_at >= SLOT_WINDOW
 
     def send_datagram(self, data: bytes, *, short: bool = False, low: bool = False) -> bool:
         """Send ``data`` as one unacknowledged packet, ahead of everything
@@ -375,6 +501,10 @@ class SerialLink:
         now = time.monotonic()
         queue = self._datagrams_low if low else self._datagrams
         queue.append((now, packet))
+        if not low:
+            apart = now - self._datagram_at
+            if 0.015 <= apart <= 2 * SLOT_PERIOD_MAX:
+                self._dg_period = 0.8 * self._dg_period + 0.2 * apart
         self._datagram_at = now
         # More waiting than the line carries in time: the oldest are stale.
         wait = DATAGRAM_LOW_MAX_WAIT if low else DATAGRAM_MAX_WAIT
@@ -386,37 +516,69 @@ class SerialLink:
         return True
 
     def voice_active(self) -> bool:
-        """A call is sending right now (file data waits)."""
-        return time.monotonic() - self._datagram_at < VOICE_HOLDS_BULK
+        """A call is talking right now, either way (file data waits)."""
+        return time.monotonic() - max(self._datagram_at, self._peer_dg_at) < VOICE_HOLDS_BULK
 
     async def _datagram_loop(self) -> None:
         while True:
             await self._datagram_ready.wait()
             self._datagram_ready.clear()
+            jittered = False
             while self._datagrams or self._datagrams_low:
+                now = time.monotonic()
+                for queue, limit in ((self._datagrams, DATAGRAM_MAX_WAIT),
+                                     (self._datagrams_low, DATAGRAM_LOW_MAX_WAIT)):
+                    while queue and now - queue[0][0] > limit:
+                        queue.popleft()  # (waited too long: stale)
+                        self.stats.datagrams_dropped += 1
+                if not (self._datagrams or self._datagrams_low):
+                    break
                 # Not into a full line: bytes written now would wait in the
                 # adapter and the radio (seconds, on a slow one) while newer
                 # voice piles up behind them.
-                wait = self._line_free - time.monotonic() - DATAGRAM_BACKLOG
+                wait = self._line_free - now - DATAGRAM_BACKLOG
                 if wait > 0:
                     await asyncio.sleep(min(wait, 0.02))
                     continue
-                low = not self._datagrams
-                queued, packet = (self._datagrams_low if low else self._datagrams).popleft()
-                limit = DATAGRAM_LOW_MAX_WAIT if low else DATAGRAM_MAX_WAIT
-                if time.monotonic() - queued > limit:
-                    self.stats.datagrams_dropped += 1
+                voice = bool(self._datagrams) and not self._datagram_hold(now, False)
+                low = bool(self._datagrams_low) and not self._datagram_hold(now, True)
+                if not (voice or low):
+                    await asyncio.sleep(0.004)
                     continue
+                turns = self.takes_turns()
+                in_slot = turns and self._peer_talking(now)
+                if (turns and not voice and not in_slot and not jittered
+                        and now - self._peer_dg_at > 1.0):
+                    # Nothing heard from them: if they send too, at the same
+                    # pace, every packet could meet one of theirs on the air.
+                    # (Voice goes at once: its pace is what the listener's
+                    # buffer follows.)
+                    jittered = True
+                    await asyncio.sleep(random.uniform(0, BLIND_JITTER_LOW))
+                    continue
+                jittered = False
+                # In the gap after a packet of theirs: all our voice that
+                # waits, in one write (one air packet); else one packet.
+                packets = []
+                if voice:
+                    packets.append(self._datagrams.popleft()[1])
+                    while in_slot and self._datagrams:
+                        packets.append(self._datagrams.popleft()[1])
+                if low and (in_slot or not self._datagrams):
+                    packets.append(self._datagrams_low.popleft()[1])
+                data = b"".join(packets)
+                if in_slot:
+                    self._slot_used = True
                 try:
                     async with self._write_lock:
-                        await self._write(packet)
+                        await self._write(data)
                 except Exception:  # noqa: BLE001 - the transport notices a dead line
                     self._datagrams.clear()
                     self._datagrams_low.clear()
                     break
-                self._wrote(len(packet))
-                self.stats.bytes_out += len(packet)
-                self.stats.datagrams_out += 1
+                self._wrote(len(data))
+                self.stats.bytes_out += len(data)
+                self.stats.datagrams_out += len(packets)
 
     async def _wait_quiet(self, *, defer: bool = False) -> None:
         """Listen before talk: wait while the other side is transmitting (at
@@ -427,7 +589,18 @@ class SerialLink:
         if not defer and time.monotonic() < self._floor_until:
             self._floor_until = 0.0  # (once)
             return
-        gap = max(QUIET_MIN, 2.5 * PACKET / self.max_rate, 1.5 * self._burst_gap)
+        if self.takes_turns():
+            # They are sending voice: our turn starts right after one of their
+            # packets (the air is free until the next), not on top of one.
+            started = time.monotonic()
+            while (now := time.monotonic()) - started < 2 * SLOT_PERIOD_MAX:
+                if not self._peer_talking(now) or self._rx_turn_bytes:
+                    break  # (no voice from them; or a turn of theirs: below)
+                if now - self._peer_dg_at < SLOT_WINDOW:
+                    self._slot_used = True
+                    return
+                await asyncio.sleep(0.004)
+        gap = jitter = max(QUIET_MIN, 2.5 * PACKET / self.max_rate, 1.5 * self._burst_gap)
         if defer:
             gap += max(DEFER_MIN, min(0.5, self.stats.rtt / 2))
         hold = min(QUIET_MAX_HOLD, 1.5 * TURN_TIME + 4 * PACKET / self.max_rate)  # (one turn)
@@ -440,7 +613,7 @@ class SerialLink:
             held = True
             await asyncio.sleep(gap - quiet_for)
         if held:  # both may have waited for the same silence: don't restart together
-            await asyncio.sleep(random.uniform(0, gap))
+            await asyncio.sleep(random.uniform(0, jitter))
 
     async def _take_turn(self, urgent: bool) -> None:
         async with self._turn:
@@ -545,19 +718,21 @@ class SerialLink:
                 await self._end_turn()
             self.stats.messages_out += 1
             return
-        msgs = [_Sending(item, self._new_id(), frag) for item in items]
-        for m in msgs:
-            self._acked[m.msg_id] = set()
-            self._sent_count[m.msg_id] = m.count
-            self._ack_events[m.msg_id] = m.answer
-            self._sending[m.msg_id] = m
+        msgs = [self._begin(item, frag) for item in items]
         started = time.monotonic()
         unanswered = 0
         turn: list[tuple[_Sending, int]] = []
         try:
             while any(m.missing for m in msgs) and time.monotonic() - started < GIVE_UP:
-                if not urgent and self._is_cancelled(items[0]):
-                    return  # (the file was cancelled or rewound: the rest isn't wanted)
+                if not urgent:
+                    for m in [m for m in msgs if not m.missing or self._is_cancelled(m.item)]:
+                        # (arrived; or its file was cancelled or rewound: the
+                        # rest isn't wanted)
+                        msgs.remove(m)
+                        self._finish(m)
+                    self._more_bulk(msgs)
+                    if not msgs:
+                        return
                 if unanswered:
                     # No answer: maybe both sides sent at once (on a radio
                     # without its own medium access, both are lost). A random
@@ -579,10 +754,19 @@ class SerialLink:
                         # for the answers, instead of the whole turn once more.
                         turn = [turn[-1]]
                     else:
-                        turn = self._turn_of(msgs, frag, bulk=not urgent)
+                        turn = self._turn_of(msgs, msgs[0].frag, bulk=not urgent)
+                        if len(turn) <= RESEND_TWICE and all(
+                            idx in m.sent_once for m, idx in turn
+                        ):
+                            # The few packets a message still misses: twice, so
+                            # this turn is most likely its last (each further
+                            # one costs a wait for its answer).
+                            turn = turn + turn
                     pace = self._pace()
                     for m in msgs:
                         m.answer.clear()
+                    self._turn_at = time.monotonic()
+                    await self._flush_datagrams()
                     sent = await self._burst([
                         self._data_packet(
                             K_DATA_LAST if n == len(turn) - 1 else K_DATA,
@@ -602,13 +786,19 @@ class SerialLink:
                     for m, idx in turn:
                         m.sent_once.add(idx)
                     sent_at = time.monotonic()
-                    wait = min(ACK_MAX_WAIT, max(ACK_MIN_WAIT, 2.0 * self.stats.rtt + 0.2))
+                    wait = self._answer_wait(unanswered)
+                    if not self._rate_samples:
+                        # (The radio may be slower than we sent: the turn is
+                        # still leaving it.)
+                        wait += min(2.0, sum(len(m.parts[idx]) for m, idx in turn) / 1000)
+                    self._answer_due = sent_at + min(wait, ANSWER_HOLD)
                     answered = False
                     with contextlib.suppress(TimeoutError):
                         # The answers come together at the end of the turn: the
                         # one for its last packet, then a moment for the others.
                         await asyncio.wait_for(turn[-1][0].answer.wait(), wait)
                         answered = True
+                        self._answer_due = 0.0
                         others = {m for m, _idx in turn} - {turn[-1][0]}
                         if others:
                             grace = 0.05 + len(others) * 2 * PACKET / self.max_rate
@@ -633,14 +823,61 @@ class SerialLink:
                             unanswered=unanswered, tail=_tail_heavy(lost))
         finally:
             for m in msgs:
-                self._acked.pop(m.msg_id, None)
-                self._sent_count.pop(m.msg_id, None)
-                self._ack_events.pop(m.msg_id, None)
-                self._sending.pop(m.msg_id, None)
-                if m.missing:
-                    self.stats.given_up += 1
-                else:
-                    self.stats.messages_out += 1
+                self._finish(m)
+
+    def _begin(self, item: _Outgoing, frag: int) -> _Sending:
+        m = _Sending(item, self._new_id(), frag)
+        self._acked[m.msg_id] = set()
+        self._sent_count[m.msg_id] = m.count
+        self._ack_events[m.msg_id] = m.answer
+        self._sending[m.msg_id] = m
+        return m
+
+    def _finish(self, m: _Sending) -> None:
+        self._acked.pop(m.msg_id, None)
+        self._sent_count.pop(m.msg_id, None)
+        self._ack_events.pop(m.msg_id, None)
+        self._sending.pop(m.msg_id, None)
+        if m.missing:
+            self.stats.given_up += 1
+        else:
+            self.stats.messages_out += 1
+
+    def _turn_packets(self, frag: int, bulk: bool) -> int:
+        """Packets in a turn: about TURN_TIME of sending at the current rate
+        (TURN_TIME_BULK for file data)."""
+        if not self._rate_samples:
+            # The radio's rate isn't known yet: a short first turn measures it
+            # (a full one at the line's speed would overflow a slower radio).
+            return TURN_MIN
+        size = DATA_HDR.size + frag + CRC.size
+        seconds = TURN_TIME_BULK if bulk else TURN_TIME
+        return max(TURN_MIN, min(WINDOW, int(self.stats.rate * seconds / size)))
+
+    def _more_bulk(self, msgs: list[_Sending]) -> None:
+        """File pieces waiting join the ones on their way while those don't
+        fill a turn (see BULK_TOGETHER)."""
+        frag = FRAG_BIG if self.stats.loss < BIG_UNDER_LOSS else FRAG
+        room = self._turn_packets(frag, True)
+        while (
+            self._bulk and len(msgs) < BULK_TOGETHER
+            and sum(len(m.missing) for m in msgs) < room
+        ):
+            item = self._bulk.popleft()
+            self._bulk_room.set()
+            if not self._is_cancelled(item):
+                msgs.append(self._begin(item, frag))
+
+    def _answer_wait(self, unanswered: int) -> float:
+        """How long to wait for the answer to a turn. Once answers have been
+        timed, not much longer than they take: on a radio that loses one
+        packet in six, one turn in three goes unanswered, and each of those
+        waits costs this long."""
+        rtt = self.stats.rtt
+        if not self._rtt_known:
+            return min(ACK_MAX_WAIT, max(0.6, 2.0 * rtt + 0.2))
+        # (longer each time in a row: the answer may just be slow today)
+        return min(ACK_MAX_WAIT, max(ACK_MIN_WAIT, (1.5 * rtt + 0.15) * (1 + 0.5 * unanswered)))
 
     def _turn_of(
         self, msgs: list[_Sending], frag: int, *, bulk: bool = False
@@ -649,14 +886,7 @@ class SerialLink:
         rate (TURN_TIME_BULK for file data); a message's rest is split evenly
         over its turns (no short last turn that costs a whole wait for its
         answer)."""
-        size = DATA_HDR.size + frag + CRC.size
-        if not self._rate_samples:
-            # The radio's rate isn't known yet: a short first turn measures it
-            # (a full one at the line's speed would overflow a slower radio).
-            per_turn = TURN_MIN
-        else:
-            seconds = TURN_TIME_BULK if bulk else TURN_TIME
-            per_turn = max(TURN_MIN, min(WINDOW, int(self.stats.rate * seconds / size)))
+        per_turn = self._turn_packets(frag, bulk)
         waiting = [(m, idx) for m in msgs for idx in sorted(m.missing)]
         turns = -(-len(waiting) // per_turn)
         return waiting[: -(-len(waiting) // turns)]
@@ -673,6 +903,9 @@ class SerialLink:
             self._pace_turn += 1
             target = max(self._rate_samples) * gain
             s.rate = max(MIN_RATE, min(self.max_rate, target, s.rate * 1.3))
+        elif self._heard_rates:
+            # Ours wasn't measured yet: the same air carries theirs.
+            s.rate = self.line_rate()
         return s.rate
 
     def _adapt(
@@ -684,16 +917,20 @@ class SerialLink:
         message's packets)."""
         s = self.stats
         if not answered:  # nothing came back: a lost answer, collisions, or the line is gone
-            # (Collisions say nothing about the round trip: wait a bit longer,
-            # but only real answers make the wait longer than RTT_GUESS_MAX.)
-            s.rtt = max(s.rtt, min(RTT_GUESS_MAX, s.rtt * 1.25))
+            # (Collisions say nothing about the round trip: until an answer
+            # was timed, wait a bit longer each time; after that _answer_wait
+            # stretches the wait itself.)
+            if not self._rtt_known:
+                s.rtt = max(s.rtt, min(RTT_GUESS_MAX, s.rtt * 1.25))
             # (No slower pace: collisions are about timing, not speed, and a
             # radio buffer that overflowed shows as losses at a turn's end.)
             return
-        s.rtt = 0.75 * s.rtt + 0.25 * (time.monotonic() - sent_at)
+        took = time.monotonic() - sent_at
+        s.rtt = 0.75 * s.rtt + 0.25 * took if self._rtt_known else took
+        self._rtt_known = True
         if sent >= TURN_MIN:  # (a poll or a short message says little about losses)
             lost = 1 - got / sent
-            if tail and self._rate_samples:
+            if tail and sent >= TAIL_MIN_PACKETS and self._rate_samples:
                 # Lost mostly at the end of the turn: the radio's buffer filled
                 # up and overflowed (we were faster than it sends; random losses
                 # on the air are spread out). Slow down.
@@ -705,8 +942,11 @@ class SerialLink:
 
     def _note_delivery(self, rate: float, packets: int) -> None:
         """The other side's answer says at what rate our turn arrived."""
-        if rate <= 0 or packets < TURN_MIN:
+        if rate <= 0 or packets < RATE_MIN_PACKETS:
             return  # (a few packets say little about the rate)
+        if packets < RATE_SURE_PACKETS and self._rate_samples:
+            # (a few packets arrive in one or two of the radio's own: too fast)
+            rate = min(rate, max(self._rate_samples))
         self._rate_samples.append(min(self.max_rate, rate))
         self.stats.delivery = rate
 
@@ -751,6 +991,8 @@ class SerialLink:
                 if kind == K_DATAGRAM:
                     self.stats.datagrams_in += 1
                     self._heard(total)
+                    if not buf:
+                        self._heard_at = 0.0  # (one packet, complete: the air is free)
                     await self._deliver(body[DATA_HDR.size :])
                 else:
                     await self._on_data(kind, msg_id, idx, count, body[DATA_HDR.size :])
@@ -768,6 +1010,8 @@ class SerialLink:
                 self._good()
                 self.stats.datagrams_in += 1
                 self._heard(total)
+                if not buf:
+                    self._heard_at = 0.0  # (one packet, complete: the air is free)
                 await self._deliver(SHORT_MARK + body[SHORT_HDR.size :])
             elif kind == K_ACK:
                 if len(buf) < ACK_HDR.size:
@@ -860,7 +1104,9 @@ class SerialLink:
         of its turn; our silence before talking must be longer)."""
         if self._rx_turn_bytes:
             pause = now - self._rx_turn_last
-            if pause < 1.0:
+            # (A longer pause isn't inside a burst: the sender waited for an
+            # answer that was lost, and asks again.)
+            if pause < max(0.3, 2 * (DATA_HDR.size + FRAG_BIG + CRC.size) / self.line_rate()):
                 self._burst_gap = max(pause, 0.95 * self._burst_gap)
             if now - self._rx_turn_first < 0.005:
                 # (arrived together with the first one, in the same air packet:
@@ -877,7 +1123,7 @@ class SerialLink:
         still transmitting would be lost on a half-duplex radio)."""
         if self._answer_timer:
             self._answer_timer.cancel()
-        delay = min(3.0, max(0.3, 4.0 * self._burst_gap, 4 * PACKET / self.max_rate))
+        delay = min(3.0, max(0.2, 2.5 * self._burst_gap, 4 * PACKET / self.max_rate))
         self._answer_timer = asyncio.get_running_loop().call_later(
             delay, lambda: asyncio.ensure_future(self._answer_turn())
         )
@@ -892,12 +1138,15 @@ class SerialLink:
         rate = (
             (self._rx_turn_bytes - self._rx_turn_first_bytes) / span if span > 0.02 else 0.0
         )
-        if rate > 0 and self._rx_turn_bytes >= TURN_MIN * PACKET:
+        if rate > 0 and self._rx_turn_bytes >= RATE_MIN_BYTES:
             self._heard_rates.append(rate)
         self._rx_turn_bytes = 0
         keys, self._turn_keys = list(self._turn_keys), {}
         for key in keys:
             await self._send_ack(key, min(0xFFFF, int(rate)))
+        if keys:
+            with contextlib.suppress(Exception):  # (the transport notices a dead line)
+                await self._flush_datagrams()
         if keys:
             self._floor_until = time.monotonic() + FLOOR_TIME
 

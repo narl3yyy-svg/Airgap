@@ -266,6 +266,7 @@ See [airgap/RELEASE_NOTES.md](airgap/RELEASE_NOTES.md) (0.18) and [docs/RELEASE_
 - [x] Desktop app updates itself (signed, checked twice); tray icon number clears when you open Airgap (0.19.4)
 - [x] Contacts on the same Wi-Fi reconnect in under a second, even at a new address; serial radio connects ~35% faster, reconnects ~2x faster (0.19.5)
 - [x] Calls planned for the serial line's measured speed: voice fits a 2 KB/s radio (half the bytes per packet, 0.4–0.55 s delay), video only from 30 KB/s; the serial setting alone decides between serial and the network, no automatic switching (0.19.7)
+- [x] Calls connect on serial radios that send one way at a time (connection checks thinned and kept apart); file pieces share turns on a lossy radio; a ping figure that stays current; an address on the same network is retried after 20 s; the chat header shows the ping alone (0.19.8)
 
 **Next**
 

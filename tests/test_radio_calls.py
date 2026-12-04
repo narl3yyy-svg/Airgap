@@ -29,15 +29,19 @@ def test_no_call_on_a_line_too_slow_for_voice() -> None:
 
 
 def test_a_2_kb_line_gets_long_voice_packets_and_no_video() -> None:
-    plan = call_plan(2000)
-    assert plan["video"] is None
+    # (a radio that gets 2 KB/s across measures up to ~2.15 KB/s)
+    for rate in (1900, 2000, 2160):
+        plan = call_plan(rate)
+        assert plan["video"] is None
+        assert plan["voice"] == {"ptime": 120, "bitrate": 6000, "playback": 8000, "fec": False}
+    plan = call_plan(2400)
     assert plan["voice"] == {"ptime": 60, "bitrate": 6000, "playback": 8000, "fec": False}
     # Both directions together fit the line: per packet, the voice (bitrate
     # x time), 12 bytes for the browser's SRTP tag and extensions at most,
     # and what Airgap adds around a compact packet.
     voice = plan["voice"]
     size = voice["bitrate"] / 8 * voice["ptime"] / 1000 + 12 + 4 + SHORT_OVERHEAD + 6
-    assert size * 1000 / voice["ptime"] <= 2000 * 0.65
+    assert size * 1000 / voice["ptime"] <= 2200 * 0.65
 
 
 def test_faster_lines_get_shorter_packets_and_better_voice() -> None:
@@ -392,7 +396,7 @@ def _quiet_node(rate: float) -> Any:
     from types import SimpleNamespace
 
     node = SimpleNamespace(radio_rate=lambda: rate)
-    link = SimpleNamespace(metadata={}, hash_id="ab" * 16)
+    link = SimpleNamespace(scratch={}, hash_id="ab" * 16)
     return lambda payload: MessagingBackend._skip_quiet(node, link, payload)  # type: ignore[arg-type]
 
 

@@ -46,6 +46,7 @@ queued behind the voice.
 from __future__ import annotations
 
 import contextlib
+import random
 import struct
 import time
 import zlib
@@ -54,7 +55,7 @@ from typing import TYPE_CHECKING, Any
 
 from airgap.core.protocol.crypto import SHORT_OVERHEAD
 from airgap.core.protocol.messages import Flags, MessageType
-from airgap.transports.serial_link import MAX_DATAGRAM
+from airgap.transports.serial_link import MAX_DATAGRAM, SLOT_BELOW
 from airgap.utils.logging import get_logger
 from airgap.utils.tasks import spawn
 
@@ -70,10 +71,13 @@ log = get_logger(__name__)
 VOICE_MIN_RATE = 1100  # bytes/s: under this, no call (the slowest voice needs ~0.8 KB/s)
 VIDEO_MIN_RATE = 30000  # bytes/s (240 kbit/s): under this, voice only
 # (line rate from, voice packet ms, Opus bit/s, playback Hz, in-band error correction)
+# (60 ms packets from 2.2 KB/s: a radio that gets 2 KB/s across measures up
+# to ~2.15 now and then, and with 60 ms packets its voice arrives 0.6 to 0.7 s
+# late instead of 0.35 to 0.45 s with 120 ms ones.)
 VOICE_TIERS = (
     (6000, 20, 12000, 16000, True),
     (3500, 40, 8000, 16000, True),
-    (2000, 60, 6000, 8000, False),
+    (2200, 60, 6000, 8000, False),
     (VOICE_MIN_RATE, 120, 6000, 8000, False),
 )
 VIDEO_LINE_SHARE = 0.6  # of the line, for the picture
@@ -129,6 +133,14 @@ QUIET_THIN_BELOW = 6000  # bytes/s
 SETUP_RESEND_AFTER = 6.0  # s: a copy of a call setup packet goes again only after this
 CALL_ACTIVE = 3.0  # s since the last media packet: a call is going on
 HELLO_EVERY = 10.0
+# The browsers' connection checks (STUN): one every 50 ms from each side
+# while a call connects, ~110 bytes each. On a slow radio that is most of the
+# line, and on one that sends one way at a time the two sides' checks destroy
+# each other on the air: the call never connects. One check a second for each
+# pair of addresses is plenty (any answer connects the pair, and later keeps
+# it alive); the answers always go.
+STUN_PAIR_EVERY = 1.0
+STUN_ANY_EVERY = 0.3
 
 
 def is_rtp(packet: bytes) -> bool:
@@ -283,16 +295,16 @@ class RadioCallsMixin:
         if link.transport != "serial" or not link.handshake_complete:
             return
         now = time.monotonic()
-        if now - link.metadata.get("media_hello_at", -HELLO_EVERY) < HELLO_EVERY:
+        if now - link.scratch.get("media_hello_at", -HELLO_EVERY) < HELLO_EVERY:
             return
-        link.metadata["media_hello_at"] = now
+        link.scratch["media_hello_at"] = now
 
         async def send() -> None:
             try:
                 packet = self._seal(link, MessageType.MEDIA_HELLO, HELLO)
                 await self._send_raw(link.transport_peer_id, link.transport, packet)
             except (KeyError, OSError, ConnectionError, RuntimeError) as exc:
-                link.metadata.pop("media_hello_at", None)
+                link.scratch.pop("media_hello_at", None)
                 log.debug("Media hello to %s not sent: %s", link.hash_id[:8], exc)
 
         spawn(send())
@@ -300,13 +312,13 @@ class RadioCallsMixin:
     def _handle_media_hello(self: MessagingBackend, link: PeerLink, body: bytes) -> None:
         if body[:1] != HELLO:
             return
-        if not link.metadata.get("compact_media"):
+        if not link.scratch.get("compact_media"):
             log.debug("%s takes compact call media", link.hash_id[:8])
-        link.metadata["compact_media"] = True
+        link.scratch["compact_media"] = True
         self.radio_media_hello(link)  # (ours, unless it went out a moment ago)
 
     def compact_media(self: MessagingBackend, link: PeerLink) -> bool:
-        return link.transport == "serial" and bool(link.metadata.get("compact_media"))
+        return link.transport == "serial" and bool(link.scratch.get("compact_media"))
 
     # ── Call setup messages: smaller on the radio ──
 
@@ -342,11 +354,13 @@ class RadioCallsMixin:
         voice = is_rtp(payload)
         if voice and len(payload) <= QUIET_MAX and self._skip_quiet(link, payload):
             return
+        if payload[:2] == b"\x00\x01" and self._skip_check(link, src, dst):
+            return
         try:
             if self.compact_media(link):
-                packer = link.metadata.get("media_tx")
+                packer = link.scratch.get("media_tx")
                 if packer is None:
-                    packer = link.metadata["media_tx"] = MediaPacker()
+                    packer = link.scratch["media_tx"] = MediaPacker()
                 inner = packer.pack(src, dst, payload, time.monotonic())
                 if len(inner) <= MAX_INNER:
                     serial.send_datagram(
@@ -371,7 +385,7 @@ class RadioCallsMixin:
             # the answer takes longer than that: the copies would fill the
             # line for seconds (the first one is on its way, and arrives).
             shape = (src, dst, payload[0], len(payload))
-            sent: dict[tuple[int, int, int, int], float] = link.metadata.setdefault(
+            sent: dict[tuple[int, int, int, int], float] = link.scratch.setdefault(
                 "media_setup", {}
             )
             now = time.monotonic()
@@ -391,7 +405,7 @@ class RadioCallsMixin:
         first one of a pause goes, and one now and then; the listener's
         browser fills the pause itself either way."""
         now = time.monotonic()
-        streams: dict[bytes, list[float]] = link.metadata.setdefault("media_quiet", {})
+        streams: dict[bytes, list[float]] = link.scratch.setdefault("media_quiet", {})
         if len(streams) > CTX_MAX:
             streams.clear()
         seq, ts = struct.unpack_from(">HI", payload, 2)
@@ -412,6 +426,24 @@ class RadioCallsMixin:
             state[3] = now
             return False
         return self.radio_rate() < QUIET_THIN_BELOW
+
+    def _skip_check(self: MessagingBackend, link: PeerLink, src: int, dst: int) -> bool:
+        """A connection check a slow radio doesn't need to carry (see
+        ``STUN_PAIR_EVERY``)."""
+        if self.radio_rate() >= SLOT_BELOW:
+            return False
+        now = time.monotonic()
+        sent: dict[tuple[int, int] | None, float] = link.scratch.setdefault("media_checks", {})
+        if len(sent) > 64:
+            sent.clear()
+        if (
+            now - sent.get((src, dst), -STUN_PAIR_EVERY) < STUN_PAIR_EVERY
+            or now - sent.get(None, -STUN_ANY_EVERY) < STUN_ANY_EVERY
+        ):
+            return True
+        # (not at the same moments as the other side's: see serial_link)
+        sent[(src, dst)] = sent[None] = now + random.uniform(-0.2, 0.2)
+        return False
 
     async def _send_raw_quietly(
         self: MessagingBackend, peer_id: str, transport: str, packet: bytes
@@ -460,9 +492,9 @@ class RadioCallsMixin:
             src, dst = PORTS.unpack_from(body)
             packet = body[PORTS.size:]
         else:
-            packer = link.metadata.get("media_rx")
+            packer = link.scratch.get("media_rx")
             if packer is None:
-                packer = link.metadata["media_rx"] = MediaPacker()
+                packer = link.scratch["media_rx"] = MediaPacker()
             got = packer.unpack(inner)
             if got is None:
                 return

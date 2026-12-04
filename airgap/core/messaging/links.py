@@ -13,6 +13,10 @@ if TYPE_CHECKING:
 
 
 RTT_SAMPLES = 5
+# A round trip measured longer ago than this says nothing about the line now
+# (on a radio only one side pings: the other keeps what it measured while the
+# session was set up, seconds long, unless it is dropped).
+RTT_FRESH = 45.0
 
 
 @dataclass
@@ -31,9 +35,14 @@ class PeerLink:
     own_rtt_ms: float | None = None
     peer_rtt_ms: float | None = None
     rtt_samples: list[float] = field(default_factory=list)
+    own_rtt_at: float = 0.0  # monotonic time of our last measurement, and of theirs
+    peer_rtt_at: float = 0.0
     link_quality_pct: float | None = None
     peer_name: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
+    # Working state of the session that is never shown or stored (to_dict
+    # leaves it out): call media packers, what was sent when.
+    scratch: dict[str, Any] = field(default_factory=dict)
     link_up_announced: bool = False
     # monotonic time of the last authenticated frame or pong from this peer
     last_seen: float = field(default_factory=time.monotonic)
@@ -52,12 +61,39 @@ class PeerLink:
     def add_rtt(self, rtt_ms: float) -> float:
         """Record one round trip; the shown ping is the median of the last few,
         so one ping that waited behind other traffic doesn't make it jump."""
+        now = time.monotonic()
+        if now - self.own_rtt_at > RTT_FRESH:
+            self.rtt_samples = []  # (old ones: the line was another then)
         self.rtt_samples = [*self.rtt_samples[-(RTT_SAMPLES - 1):], rtt_ms]
         ordered = sorted(self.rtt_samples)
         mid = len(ordered) // 2
-        own = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
-        self.own_rtt_ms = own
-        self.rtt_ms = own if self.peer_rtt_ms is None else (own + self.peer_rtt_ms) / 2
+        self.own_rtt_ms = (
+            ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+        )
+        self.own_rtt_at = now
+        return self._shown_rtt(now)
+
+    def add_peer_rtt(self, rtt_ms: float) -> float:
+        """The contact's own figure for this link (it came with its ping)."""
+        now = time.monotonic()
+        self.peer_rtt_ms, self.peer_rtt_at = rtt_ms, now
+        return self._shown_rtt(now)
+
+    def fresh_own_rtt(self) -> float | None:
+        """Our measurement, if it is recent enough to tell the contact."""
+        if self.own_rtt_ms is None or time.monotonic() - self.own_rtt_at > RTT_FRESH:
+            return None
+        return self.own_rtt_ms
+
+    def _shown_rtt(self, now: float) -> float:
+        """Both sides' figures averaged (so both show the same); one alone
+        when the other is missing or old."""
+        if self.own_rtt_ms is not None and now - self.own_rtt_at > RTT_FRESH:
+            self.own_rtt_ms, self.rtt_samples = None, []
+        if self.peer_rtt_ms is not None and now - self.peer_rtt_at > RTT_FRESH:
+            self.peer_rtt_ms = None
+        figures = [x for x in (self.own_rtt_ms, self.peer_rtt_ms) if x is not None]
+        self.rtt_ms = sum(figures) / len(figures)
         return self.rtt_ms
 
     @property

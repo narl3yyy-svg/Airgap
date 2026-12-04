@@ -144,10 +144,11 @@ class PingMixin:
         while len(waiting) > MAX_PINGS_IN_FLIGHT:
             waiting.pop(next(iter(waiting)))
         fields: dict[str, object] = {"n": nonce}
-        if link.own_rtt_ms is not None:
+        own = link.fresh_own_rtt()
+        if own is not None:
             # Our measurement, so both phones can show the same figure for the
             # link (each alone measures at different moments: 300 vs 400 ms).
-            fields["r"] = round(link.own_rtt_ms)
+            fields["r"] = round(own)
         # Inside the session (encrypted and authenticated): an answer nobody
         # else can fake, so a dead connection can't be made to look alive.
         packet = self._seal(link, MessageType.PING, encode_payload(fields))
@@ -169,16 +170,19 @@ class PingMixin:
         except Exception:  # noqa: BLE001
             return
         reported = data.get("r")
+        changed = False
         if isinstance(reported, (int, float)) and 0 < reported < MAX_RTT_MS:
-            link.peer_rtt_ms = float(reported)  # (their measurement of this link)
-            if link.own_rtt_ms is None:
-                link.rtt_ms = link.peer_rtt_ms  # (we don't ping on this link: theirs it is)
-            else:
-                link.rtt_ms = (link.own_rtt_ms + link.peer_rtt_ms) / 2
+            # Their measurement of this link. Where we don't ping (the radio),
+            # or haven't for a while, it is the figure we show.
+            shown = link.add_peer_rtt(float(reported))
+            self.discovery.update_metrics(link.hash_id, rtt_ms=shown)
+            changed = True
         packet = self._seal(
             link, MessageType.PONG, encode_payload({"n": str(data.get("n", ""))[:32]})
         )
         await self._send_raw(link.transport_peer_id, link.transport, packet)
+        if changed and self._on_peer_metrics:  # (after the answer: they are timing it)
+            await self._on_peer_metrics(link.hash_id, self.get_peer_metrics(link.hash_id))
 
     async def _handle_pong(self: MessagingBackend, link: PeerLink, body: bytes) -> None:
         """An encrypted answer to one of our pings."""

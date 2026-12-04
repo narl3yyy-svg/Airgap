@@ -228,7 +228,7 @@ export function connectWs() {
         if (data.kind === "disconnected" && data.hash_id) {
           if (inTransferCooldown(data.hash_id)) {
             if (state.selectedPeer === data.hash_id) {
-              updatePeerStatus("Encrypted · Online");
+              updatePeerStatus("");
               setStatusDot("status-dot online");
             }
             break;

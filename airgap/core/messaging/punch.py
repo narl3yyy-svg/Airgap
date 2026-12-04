@@ -912,7 +912,6 @@ class PunchMixin:
         self.resume_reaching(hash_id)  # (you asked: try them again)
         with contextlib.suppress(OSError, RuntimeError):
             await self.recheck_nat()
-        self.request_direct_upgrade(hash_id, punch=True)  # (over Tor now: a fresh round)
         port = peer.tcp_port or self.config.tcp_port
         hosts = [h for h in dict.fromkeys([peer.tcp_host, *peer.alt_hosts]) if h]
 
@@ -936,6 +935,16 @@ class PunchMixin:
             return {"address": f"{host}:{port}", "ok": False, "detail": detail}
 
         results = list(await asyncio.gather(*(probe(h) for h in hosts[:6])))
+        # An address that answered just now is dialed again at once, whatever
+        # happened to it before.
+        held = self.__dict__.get("_dial_held")
+        if held:
+            for host, result in zip(hosts[:6], results, strict=False):
+                if result["ok"]:
+                    held.pop((host, port), None)
+        self.request_direct_upgrade(hash_id, punch=True)  # (over Tor now: a fresh round)
+        if any(r["ok"] for r in results) and not self.get_link(hash_id):
+            self._kick_connect(hash_id)
         link = self.get_link(hash_id)
         path = ""
         if link and link.handshake_complete:
