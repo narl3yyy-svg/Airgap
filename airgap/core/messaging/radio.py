@@ -487,6 +487,12 @@ class RadioMixin:
                     or (upgrading and work.result() is None)
                 ):
                     return  # the dial failed (logged by _quiet)
+                if work.done() and link is None:
+                    # Nothing under way any more: the session it made came and
+                    # went between two checks (moved to the Wi-Fi, then
+                    # dropped). Waiting on would block every radio dial to
+                    # this contact for the whole handshake timeout.
+                    return
                 await asyncio.sleep(0.2)
         except (OSError, ConnectionError, RuntimeError, KeyError, TimeoutError) as exc:
             log.info("Serial connect to %s failed: %s", hash_id[:8], exc)
