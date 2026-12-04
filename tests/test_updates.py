@@ -151,3 +151,94 @@ async def test_a_forged_signature_is_refused(tmp_path: Path, release_key: Any) -
     dl = await _download(tmp_path, files)
     assert dl.state == "failed" and "different key" in dl.error
     assert not list((tmp_path / "updates").glob("*.apk"))
+
+
+# ── The desktop app's updates ──
+
+
+def test_the_desktop_app_has_the_release_key_too() -> None:
+    js = (ROOT / "desktop" / "updater.js").read_text(encoding="utf-8")
+    assert f'RELEASE_PUBLIC_KEY = "{updates.RELEASE_PUBLIC_KEY}"' in js
+
+
+def test_each_app_installs_its_own_file() -> None:
+    release = {
+        "tag_name": "v9.9.9",
+        "assets": [
+            {"name": n, "browser_download_url": f"https://x/{n}", "size": 5}
+            for n in ("Airgap-9.9.9.apk", "Airgap-9.9.9-linux-amd64.deb",
+                      "Airgap-9.9.9-windows-x64-setup.exe", "Airgap-9.9.9-macos-arm64.dmg",
+                      "SHA256SUMS", "SHA256SUMS.minisig")
+        ],
+    }
+    for kind, name in (("deb", "Airgap-9.9.9-linux-amd64.deb"),
+                       ("nsis", "Airgap-9.9.9-windows-x64-setup.exe"),
+                       ("dmg", "Airgap-9.9.9-macos-arm64.dmg"), ("apk", "Airgap-9.9.9.apk")):
+        info = updates.summarize_release(release, current="0.1", kind=kind)
+        assert info["kind"] == kind and info["asset"]["name"] == name
+    plain = updates.summarize_release(release, current="0.1", kind="")
+    assert plain["kind"] == "" and plain["asset"] is None
+
+
+def test_install_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AIRGAP_DESKTOP", raising=False)
+    monkeypatch.setenv("AIRGAP_DESKTOP_INSTALL", "deb")
+    assert updates.install_kind() == ""  # (run from source)
+    monkeypatch.setenv("AIRGAP_DESKTOP", "1")
+    assert updates.install_kind() == "deb"
+    monkeypatch.setenv("AIRGAP_DESKTOP_INSTALL", "rm -rf")
+    assert updates.install_kind() == ""
+
+
+async def test_a_desktop_installer_downloads_with_its_signature(
+    tmp_path: Path, release_key: Any
+) -> None:
+    rs, secret = release_key
+    deb = b"!<arch>\n pretend deb" * 500
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text(f"{hashlib.sha256(deb).hexdigest()}  Airgap-9.9.9-linux-amd64.deb\n")
+    files = {
+        "SHA256SUMS": sums.read_bytes(),
+        "SHA256SUMS.minisig": rs.sign(sums, secret).read_bytes(),
+        "Airgap-9.9.9-linux-amd64.deb": deb,
+    }
+    runner, base = await _serve(tmp_path, files)
+    try:
+        info = {"latest": "9.9.9", "newer": True, "kind": "deb",
+                "asset": {"name": "Airgap-9.9.9-linux-amd64.deb",
+                          "url": f"{base}/Airgap-9.9.9-linux-amd64.deb", "size": 0},
+                "sums": f"{base}/SHA256SUMS", "sums_sig": f"{base}/SHA256SUMS.minisig"}
+        dl = updates.UpdateDownload()
+        folder = tmp_path / "updates"
+        dl.start(info, folder)
+        assert dl._task is not None
+        await dl._task
+    finally:
+        await runner.cleanup()
+    assert dl.state == "ready", dl.error
+    # (Left for the desktop app, which checks them again before installing.)
+    assert (folder / "Airgap-9.9.9-linux-amd64.deb").read_bytes() == deb
+    assert (folder / "SHA256SUMS").read_bytes() == files["SHA256SUMS"]
+    assert (folder / "SHA256SUMS.minisig").read_bytes() == files["SHA256SUMS.minisig"]
+
+
+async def test_a_refused_download_leaves_nothing(tmp_path: Path, release_key: Any) -> None:
+    files = _signed_release(tmp_path, release_key, b"the real apk")
+    files["Airgap-9.9.9.apk"] = b"something else"
+    await _download(tmp_path, files)
+    assert not list((tmp_path / "updates").iterdir())
+
+
+def test_the_desktop_updater_checks() -> None:
+    """desktop/tests/updater.test.js (Node): BLAKE2b, the release signature,
+    forged and changed installers refused."""
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js isn't installed")
+    out = subprocess.run([node, "tests/updater.test.js"], cwd=ROOT / "desktop",
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "UPDATER TESTS PASSED" in out.stdout

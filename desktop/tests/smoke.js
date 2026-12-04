@@ -54,7 +54,7 @@ const portFree = (port) => new Promise((res) => {
     path: window.airgapDesktop?.pathForFile(document.querySelector("#smoke-pick").files[0]),
     keys: Object.keys(window.airgapDesktop || {}), node: typeof require,
   }));
-  if (where.path === picked && where.keys.join() === "pathForFile,windowInFront,notify,onNotificationClick"
+  if (where.path === picked && where.keys.join() === "pathForFile,windowInFront,notify,onWindowState,installUpdate,onNotificationClick"
       && where.node === "undefined") {
     console.log("ok: a picked file's location is known (sent without a copy); no Node.js in the page");
   } else fail(`desktop file path: ${JSON.stringify(where)}`);
@@ -89,7 +89,19 @@ const portFree = (port) => new Promise((res) => {
   }, port);
   if (typeof own !== "number") fail(`the node's own certificate isn't trusted: ${own}`);
 
-  // Unread messages: the count is drawn on the tray icon (red badge).
+  // Updates: this copy (not installed from a release) doesn't install one
+  // itself, and an offline check says so plainly.
+  const upd = await page.evaluate(() => window.airgapDesktop.installUpdate("9.9.9"));
+  if (upd?.ok === false && /installing the new version/.test(upd.message)) {
+    console.log("ok: a copy run from source doesn't update itself —", upd.message);
+  } else fail(`installUpdate from source: ${JSON.stringify(upd)}`);
+  const check = await page.evaluate(async () => (await fetch("/api/update/check")).json());
+  if (check.error && !/github/i.test(check.error)) console.log("ok: offline update check:", check.error);
+  else if (check.latest) console.log("ok: update check answered", check.latest, "can_install", check.can_install);
+  else fail(`update check: ${JSON.stringify(check)}`);
+
+  // The tray icon's number (red badge): notifications that came while
+  // Airgap wasn't in front of you.
   await app.evaluate(({ Tray }) => {
     globalThis.smokeTray = [];
     const real = Tray.prototype.setImage;
@@ -101,12 +113,6 @@ const portFree = (port) => new Promise((res) => {
       return real.call(this, img);
     };
   });
-  await page.evaluate(() => { window.smokeTitle = document.title; document.title = `(3) ${document.title}`; });
-  await ok("an unread count puts a red badge on the tray icon", () =>
-    app.evaluate(() => (globalThis.smokeTray.at(-1)?.red || 0) > 20), 10000);
-  await page.evaluate(() => { document.title = window.smokeTitle; });
-  await ok("no unread messages: the plain tray icon again", () =>
-    app.evaluate(() => globalThis.smokeTray.length >= 2 && globalThis.smokeTray.at(-1).red === 0), 10000);
 
   // Close the window: the app keeps running (tray), the node too.
   const win = await app.browserWindow(page);
@@ -131,15 +137,35 @@ const portFree = (port) => new Promise((res) => {
       const n = globalThis.smokeNotes[0];
       return !!n && n.title === "Smoke test" && n.body === "hello there";
     }), 10000);
+  // A message in the chat that's open, while the window is in the tray:
+  // a notification, and it counts as unread (0.19.3 only notified).
+  const peerHash = "ab".repeat(32);
+  const title = await page.evaluate(async (peer) => {
+    const core = await import("/static/js/core.js");
+    const media = await import("/static/js/media.js");
+    core.state.selectedPeer = peer;
+    core.state.selectedGroup = null;
+    media.onNewMessage({ id: "smoke-open-chat", sender_hash: peer, recipient_hash: "cd".repeat(32),
+      msg_type: "text", text: "in the open chat", metadata: {}, timestamp: Date.now() / 1000 });
+    return document.title;
+  }, peerHash);
+  if (/^\(1\)/.test(title)) console.log("ok: a message in the open chat, window in the tray: counted unread");
+  else fail(`open chat in the tray: title ${JSON.stringify(title)}`);
+  await ok("…and the tray icon shows the number (red badge)", () =>
+    app.evaluate(() => globalThis.smokeNotes.length === 2 && (globalThis.smokeTray.at(-1)?.red || 0) > 20), 10000);
   await app.evaluate(() => globalThis.smokeNotes[0].emit("click"));
   await ok("clicking the notification shows the window and opens that chat", async () =>
     (await win.evaluate((w) => w.isVisible()))
     && (await page.evaluate(() => window.smokeClicked)) === "msg-smoke", 10000);
+  await ok("opening Airgap clears the tray number and the open chat's unread", async () =>
+    (await app.evaluate(() => globalThis.smokeTray.at(-1)?.red === 0))
+    && (await page.evaluate(() => !/^\(/.test(document.title))), 10000);
+  await page.evaluate(async () => { (await import("/static/js/core.js")).state.selectedPeer = null; });
   await win.evaluate((w) => w.focus());
   await page.evaluate(() => window.airgapApp.notifyUser("Smoke test", "in front", { tag: "msg-smoke2", inApp: false }));
   await new Promise((r) => setTimeout(r, 1000));
   const shownInFront = await app.evaluate(() => globalThis.smokeNotes.length);
-  if (shownInFront !== 1) fail(`${shownInFront - 1} notification(s) while Airgap was in front`);
+  if (shownInFront !== 2) fail(`${shownInFront - 2} notification(s) while Airgap was in front`);
   else console.log("ok: no system notification while you're looking at Airgap");
 
   // Restart (a restored backup / a setting that needs it): exit code 75.
@@ -164,7 +190,8 @@ const portFree = (port) => new Promise((res) => {
     const errs = text.split("\n").filter((l) => /Traceback|ERROR/.test(l));
     if (errs.length) console.log("   log errors:\n   " + errs.slice(-5).join("\n   "));
   }
-  const real = consoleErrors.filter((e) => !/favicon|ERR_CONNECTION_REFUSED|WebSocket/i.test(e));
+  // (502: the update checks above, made offline on purpose.)
+  const real = consoleErrors.filter((e) => !/favicon|ERR_CONNECTION_REFUSED|WebSocket|status of 502/i.test(e));
   if (real.length) fail(`page errors:\n   ${real.slice(0, 8).join("\n   ")}`);
   else console.log("ok: no errors in the page");
   fs.rmSync(data, { recursive: true, force: true });

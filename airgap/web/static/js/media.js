@@ -1,6 +1,6 @@
 /* Airgap Chat UI: All media in a chat, the media viewer. (Split from app.js; see main.js for the load order.) */
 import { $, ACTIVE_TRANSFER_STATES, TERMINAL_TRANSFER_STATES, escapeHtml, mediaMsgType, mergeTransferMeta, openModal, state, syncTransferStateFromMessage } from "./core.js";
-import { bumpUnread, formatBytes, formatDate, formatTime, isOutgoing, messageForSelectedPeer, normalizeHash, notifyUser, outOfSight, peerByHash, safeFetch, toast } from "./api.js";
+import { bumpUnread, clearUnread, formatBytes, formatDate, formatTime, isOutgoing, messageForSelectedPeer, normalizeHash, notifyUser, outOfSight, peerByHash, safeFetch, toast } from "./api.js";
 import { groupById, memberName } from "./groups.js";
 import { loadMessages } from "./contacts.js";
 import { isAndroidApp } from "./render.js";
@@ -201,6 +201,13 @@ export function chatHiddenFromUser() {
   return outOfSight() || androidBg || (isAndroidApp() && state.androidView !== "chat");
 }
 
+/** You're looking at the open chat again (the window came back, the app
+ * resumed): what came in meanwhile is read. */
+export function markOpenChatSeen() {
+  const id = state.selectedGroup || state.selectedPeer;
+  if (id && !chatHiddenFromUser()) clearUnread(id);
+}
+
 export function onNewMessage(m) {
   const fresh = m.metadata?.group_id ? !!m._new : firstSighting(m);
   if (messageForSelectedPeer(m) && fresh && !isOutgoing(m.sender_hash) && chatHiddenFromUser()) {
@@ -211,7 +218,9 @@ export function onNewMessage(m) {
       ? (m.text || "").slice(0, 120) : `Sent a ${m.msg_type}`;
     notifyUser(title, gid ? `${memberName(gid, m.sender_hash)}: ${text}` : text,
       { tag: gid ? `group-${gid}` : `msg-${m.sender_hash}`, silent: !outOfSight() && !isAndroidApp(), inApp: false });
-    if (isAndroidApp() && state.androidView !== "chat") bumpUnread(gid || m.sender_hash);
+    // Counted as unread too (the badge on the tray icon / Dock / contact),
+    // until you're back in the chat: markOpenChatSeen.
+    bumpUnread(gid || m.sender_hash);
   }
   if (!messageForSelectedPeer(m)) {
     const gid = m.metadata?.group_id;

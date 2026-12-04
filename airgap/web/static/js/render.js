@@ -44,6 +44,7 @@ export function fillSettingsForm(settings) {
   setInputValue("set-stun-servers", settings.stun_servers || "");
   setCheckbox("set-tor-enabled", settings.tor_enabled !== false);
   setCheckbox("set-shrink-photos", !!settings.shrink_photos);
+  setCheckbox("set-auto-update", settings.auto_update_check !== false);
   setSelectValue("set-auto-download", String(settings.auto_download_mb ?? 1024));
   setSelectValue("set-auto-download-radio", String(settings.auto_download_radio_mb ?? 1));
   refreshPhonePrivacy();

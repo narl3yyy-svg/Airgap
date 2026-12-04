@@ -263,6 +263,7 @@ See [airgap/RELEASE_NOTES.md](airgap/RELEASE_NOTES.md) (0.18) and [docs/RELEASE_
 - [x] Profile pictures for contacts only, All media per chat, pinch to zoom shared screens, Mac screen-recording permission, minimize to tray (0.18.7)
 - [x] Constant-time post-quantum crypto on Android: native ML-DSA / ML-KEM (0.18.8)
 - [x] Smoother video calls (UDP lane on Wi-Fi/VPN, 720p VP9), check for updates, Android self-update (0.19.0)
+- [x] Desktop app updates itself (signed, checked twice); tray icon number clears when you open Airgap (0.19.4)
 
 **Next**
 

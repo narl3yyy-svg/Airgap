@@ -8,6 +8,8 @@ import { setupDragDrop } from "./transfers.js";
 import { fillSettingsForm, isAndroidApp, pollSystemStats, showSetupIfNeeded } from "./render.js";
 import { scrollMessagesToBottom } from "./messages.js";
 import { setupMediaPan } from "./chat.js";
+import { markOpenChatSeen } from "./media.js";
+import { startAutoUpdateCheck } from "./updates.js";
 import { androidNavigateBack, applyMobileLayout, saveMobileSession } from "./ui.js";
 import { startInterval } from "./folders.js";
 
@@ -35,6 +37,7 @@ export async function initApp() {
     fillSettingsForm(settingsRes.data);
     applyClockVisibility();
   }
+  startAutoUpdateCheck(); // (the apps: offers a new version, unless turned off in Settings)
   if (versionRes.ok && versionRes.data?.version) {
     const ver = $("#stat-version");
     if (ver) ver.textContent = `v${versionRes.data.version}`;
@@ -47,6 +50,7 @@ export async function initApp() {
 
 // Back from the background: show what arrived meanwhile, newest at the bottom.
 export function onAppResumed() {
+  markOpenChatSeen();
   if (!state.selectedPeer) return;
   scrollMessagesToBottom();
   loadMessages().then(() => requestAnimationFrame(scrollMessagesToBottom));
@@ -117,6 +121,10 @@ export function wire() {
   window.onNetworkState = showNetworkState;
   $("#btn-wifi-signin")?.addEventListener("click", () => window.AirgapAndroid?.openWifiSettings?.());
   showNetworkState(androidNetworkState());
+
+  // Back in front of you: the open chat is read (and the unread badge goes).
+  window.addEventListener("focus", markOpenChatSeen);
+  window.airgapDesktop?.onWindowState?.((front) => { if (front) markOpenChatSeen(); });
 
   document.addEventListener("visibilitychange", () => {
     saveMobileSession();

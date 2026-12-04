@@ -14,7 +14,8 @@ const { spawn } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const { badgeLabel, countFromTitle, drawBadge } = require("./badge");
+const { badgeLabel, drawBadge } = require("./badge");
+const updater = require("./updater");
 
 // Linux on Wayland (KDE Plasma, GNOME): run as an X11 window (XWayland).
 // A native Wayland window isn't told when the desktop minimizes it, so
@@ -137,7 +138,13 @@ function startBackend() {
   }
   info = null;
   stopped = false;
-  const env = { ...process.env, AIRGAP_DESKTOP: "1" };
+  const env = {
+    ...process.env,
+    AIRGAP_DESKTOP: "1",
+    // Updates: how this copy installs one, and where the node downloads it.
+    AIRGAP_DESKTOP_INSTALL: installKind,
+    AIRGAP_UPDATE_DIR: updateDir(),
+  };
   if (fs.existsSync(tor)) env.AIRGAP_TOR_BINARY = tor;
   // -I: ignore PYTHON* variables and user packages; -B: write nothing into
   // the app (it's signed on macOS; the bytecode is compiled at build time).
@@ -449,12 +456,12 @@ function createWindow() {
     log(`Page process gone: ${details.reason}`);
     if (!quitting && info) setTimeout(() => loadPage(), 1000);
   });
-  win.on("page-title-updated", (_e, title) => showUnread(title));
-  // The page asks for notifications only while you aren't looking at it.
+  // The page asks for notifications only while you aren't looking at it;
+  // the count on the tray icon goes when you are again.
   for (const what of ["focus", "blur", "show", "hide", "minimize", "restore"]) {
-    win.on(what, () => setImmediate(tellWindowState));
+    win.on(what, () => setImmediate(onWindowState));
   }
-  wc.on("did-finish-load", tellWindowState);
+  wc.on("did-finish-load", onWindowState);
   win.on("close", (event) => {
     if (quitting) return;
     event.preventDefault(); // keep running in the tray / menu bar
@@ -535,10 +542,15 @@ function windowInFront() {
   return !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() && win.isFocused();
 }
 
-function tellWindowState() {
+function onWindowState() {
   if (!win || win.isDestroyed()) return;
+  const front = windowInFront();
+  if (front && unseen) {
+    unseen = 0; // (you opened Airgap: the count on the tray icon goes)
+    showUnseen();
+  }
   try {
-    win.webContents.send("airgap:window-state", windowInFront());
+    win.webContents.send("airgap:window-state", front);
   } catch (_) { /* (page reloading) */ }
 }
 
@@ -581,8 +593,112 @@ ipcMain.on("airgap:notify", (event, title, body, tag) => {
   // Only Airgap's own page (in its window) may notify.
   if (!win || win.isDestroyed() || event.sender !== win.webContents) return;
   if (!sameOrigin(event.senderFrame?.url || "")) return;
+  if (windowInFront()) return; // (you're looking at Airgap: the page shows it already)
   const text = (v, max) => (typeof v === "string" ? v : "").replace(/\s+/g, " ").trim().slice(0, max);
+  unseen = Math.min(unseen + 1, 999);
+  showUnseen();
   showNotification(text(title, 120), text(body, 300), text(tag, 160));
+});
+
+// ── Updates ──
+//
+// The page finds a newer release (Settings → General, or now and then by
+// itself, like other messengers) and the node downloads this computer's
+// installer, signed by the Airgap release key. Here it's checked again and
+// installed (updater.js), and Airgap starts again as the new version.
+
+const installKind = updater.installKind({ packaged: app.isPackaged });
+let installing = false;
+
+function updateDir() {
+  return path.join(app.getPath("userData"), "updates");
+}
+
+/** Installers left from an earlier update (it's installed now: this runs). */
+function clearOldUpdates() {
+  try {
+    fs.rmSync(updateDir(), { recursive: true, force: true });
+  } catch (e) {
+    log(`Couldn't remove old update files: ${e.message}`);
+  }
+}
+
+/** Stop the node and quit; `then` runs once it's stopped (starts the
+ * installer). If that fails, Airgap starts again as it was. */
+async function quitFor(then) {
+  quitting = true;
+  await stopBackend();
+  try {
+    await then();
+  } catch (e) {
+    log(`Couldn't start the update: ${e.message}`);
+    app.relaunch();
+  }
+  app.exit(0);
+}
+
+/** Start a program on its own (it outlives Airgap); resolves once it runs. */
+function launchDetached(cmd, args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { detached: true, stdio: "ignore", windowsHide: false });
+    child.once("error", reject);
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
+  });
+}
+
+async function installUpdate(version) {
+  if (!installKind) return { ok: false, message: "This copy of Airgap is updated by installing the new version." };
+  if (installing) return { ok: false, message: "The update is already being installed." };
+  installing = true;
+  try {
+    const file = await updater.verifiedInstaller(updateDir(), installKind, version);
+    log(`Installing Airgap ${version} (${path.basename(file)}, signature and checksum checked)`);
+    if (installKind === "nsis") {
+      // The installer runs over this copy, silently (same folder), then
+      // starts Airgap again. The node is stopped first: its files are replaced.
+      await quitFor(() => launchDetached(file, ["--updated", "/S", "--force-run"]));
+      return { ok: true };
+    }
+    if (installKind === "dmg") {
+      let swap;
+      try {
+        swap = await updater.stageMacUpdate(spawn, file, updater.macAppBundle(), process.pid);
+      } catch (e) {
+        log(`Couldn't replace Airgap.app: ${e.message}`);
+        shell.openPath(file);
+        return {
+          ok: false,
+          message: "The new version is open in Finder: drag Airgap to Applications (replace the old one), "
+            + "then quit and reopen Airgap.",
+        };
+      }
+      await quitFor(() => launchDetached(swap.cmd, swap.args));
+      return { ok: true };
+    }
+    // Linux (.deb): the system asks for your password, apt installs it.
+    const result = await updater.installDeb(spawn, file);
+    if (!result.ok) {
+      log(`Update not installed: ${result.message}`);
+      return { ok: false, message: result.message };
+    }
+    log("Update installed: starting the new version");
+    await quitFor(() => app.relaunch());
+    return { ok: true };
+  } catch (e) {
+    log(`Update failed: ${e.message}`);
+    return { ok: false, message: `The update couldn't be installed: ${e.message}` };
+  } finally {
+    installing = false;
+  }
+}
+
+ipcMain.handle("airgap:install-update", (event, version) => {
+  if (!win || win.isDestroyed() || event.sender !== win.webContents) return { ok: false, message: "" };
+  if (!sameOrigin(event.senderFrame?.url || "")) return { ok: false, message: "" };
+  return installUpdate(typeof version === "string" ? version.slice(0, 20) : "");
 });
 
 // ── Tray / menu bar ──
@@ -600,36 +716,48 @@ function remindTray() {
   }).show();
 }
 
+// The number on the tray icon (Windows, Linux), beside the menu bar icon
+// and on the Dock (macOS), on the taskbar button (Windows): notifications
+// that came while Airgap wasn't in front of you. Opening it clears it.
+let unseen = 0;
 let shownBadge = null;
-function showUnread(title) {
-  const count = countFromTitle(title);
+function showUnseen() {
+  const count = unseen;
   const label = badgeLabel(count);
-  if (process.platform === "darwin") app.dock?.setBadge(label);
-  else if (win && count && !win.isFocused()) win.flashFrame(true);
-  tray?.setToolTip(count ? `Airgap — ${count} unread` : "Airgap");
+  tray?.setToolTip(count ? `Airgap — ${count} new` : "Airgap");
   if (label === shownBadge) return;
   shownBadge = label;
-  if (process.platform === "linux") {
-    try {
-      app.setBadgeCount(count); // (launchers that show a count, where supported)
-    } catch (_) { /* not supported here */ }
-  }
   if (process.platform === "darwin") {
+    app.dock?.setBadge(label);
     tray?.setTitle(label ? ` ${label}` : ""); // (the number beside the menu bar icon)
     return;
   }
+  if (win && !win.isDestroyed()) win.flashFrame(!!count);
+  if (process.platform === "linux") {
+    try {
+      app.setBadgeCount(count); // (the taskbar's launcher count, where the desktop shows one)
+    } catch (_) { /* not supported here */ }
+  }
   tray?.setImage(trayImage(label));
   if (process.platform === "win32" && win && !win.isDestroyed()) {
-    win.setOverlayIcon(label ? badgeOnly(label) : null, label ? `${count} unread` : "");
+    win.setOverlayIcon(label ? badgeOnly(label) : null, label ? `${count} new` : "");
   }
 }
 
-/** A PNG asset with the badge drawn in (size × size pixels). */
+/** A PNG asset with the badge drawn in (size × size pixels). The plain
+ * icon's pixels are read once and kept (a few KB). */
+const iconPixels = new Map();
 function badgedAsset(file, size, label) {
-  const img = nativeImage.createFromBuffer(fs.readFileSync(path.join(__dirname, "assets", file)));
-  const s = img.getSize();
-  const base = s.width === size && s.height === size ? img : img.resize({ width: size, height: size });
-  const buf = Buffer.from(base.toBitmap());
+  const key = `${file}@${size}`;
+  if (!iconPixels.has(key)) {
+    const img = nativeImage.createFromPath(path.join(__dirname, "assets", file));
+    const s = img.getSize();
+    const base = s.width === size && s.height === size ? img : img.resize({ width: size, height: size });
+    const pixels = base.toBitmap();
+    if (pixels.length !== size * size * 4) throw new Error(`${file} didn't load`);
+    iconPixels.set(key, pixels);
+  }
+  const buf = Buffer.from(iconPixels.get(key)); // (a copy: the badge is drawn into it)
   drawBadge(buf, size, label);
   return nativeImage.createFromBitmap(buf, { width: size, height: size });
 }
@@ -730,6 +858,7 @@ app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
   }
   log(`Log: ${openLog()}`);
+  clearOldUpdates();
   setUpSession();
   createWindow();
   updateTray();

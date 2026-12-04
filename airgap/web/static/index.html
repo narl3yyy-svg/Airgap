@@ -11,6 +11,7 @@
 <body>
 <div class="app" id="app">
 <div class="wifi-signin update-bar hidden" id="update-bar" role="status"><span id="update-bar-text">A newer Airgap was installed.</span> <button type="button" id="btn-update-restart">Restart now</button></div>
+<div class="wifi-signin update-bar hidden" id="update-offer" role="status"><span id="update-offer-text">A new version of Airgap is available.</span> <button type="button" id="btn-update-offer-install">Update</button> <button type="button" class="later" id="btn-update-offer-later">Later</button></div>
 <div class="wifi-signin hidden" id="wifi-signin" role="status">This Wi-Fi needs you to sign in before anything reaches the internet. <button type="button" id="btn-wifi-signin">Sign in</button></div>
 <!-- Sidebar -->
 <aside class="sidebar" id="sidebar">
@@ -194,8 +195,13 @@
 <a class="action-btn small secondary hidden" data-update-page href="#" target="_blank" rel="noopener">Open the download page</a>
 </div>
 <div class="progress-track update-progress hidden" data-update-progress><div class="progress-fill" style="width:0%"></div></div>
-<small class="field-hint">Asks GitHub for the newest release, only when you tap it. On a phone, an update is installed only if it carries the Airgap release signature.</small>
+<small class="field-hint">Airgap installs an update only if it carries the Airgap release signature.</small>
 </div>
+<label class="field checkbox-field">
+<input type="checkbox" id="set-auto-update" />
+<span>Check for updates automatically</span>
+</label>
+<small class="field-hint">Now and then, and when Airgap starts. When there's a new version, Airgap asks before installing it.</small>
 </div>
 <div class="field avatar-field">
 <span>Profile picture</span>
@@ -573,7 +579,7 @@
 <a class="action-btn small secondary hidden" data-update-page href="#" target="_blank" rel="noopener">Open the download page</a>
 </div>
 <div class="progress-track update-progress hidden" data-update-progress><div class="progress-fill" style="width:0%"></div></div>
-<small class="field-hint">Asks GitHub for the newest release, only when you tap it. On a phone, an update is installed only if it carries the Airgap release signature.</small>
+<small class="field-hint">Airgap installs an update only if it carries the Airgap release signature.</small>
 </div>
 <pre class="release-notes" id="release-notes-body"></pre>
 <button type="button" class="action-btn" id="release-close">Close</button>

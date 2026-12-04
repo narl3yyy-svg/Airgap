@@ -113,6 +113,7 @@ export function settingsPayload(prefix) {
     stun_servers: ($("#set-stun-servers")?.value || "").trim(),
     tor_enabled: $("#set-tor-enabled")?.checked ?? true,
     shrink_photos: $("#set-shrink-photos")?.checked || false,
+    auto_update_check: $("#set-auto-update")?.checked ?? true,
     auto_download_mb: parseInt($("#set-auto-download")?.value || "1024", 10),
     auto_download_radio_mb: parseInt($("#set-auto-download-radio")?.value || "1", 10),
     handshake_protocol: "identity",

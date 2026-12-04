@@ -1,5 +1,32 @@
 # Airgap Release Notes
 
+## v0.19.4 (2026-12-03)
+
+### Updates install themselves (Windows, macOS, Linux)
+- **The desktop app now updates itself**, like the Android app: when a new
+  version is out, a bar at the top offers it (*Update* or *Later*). One
+  click downloads it, checks it and installs it, and Airgap opens again as
+  the new version.
+  - **Windows:** the installer runs by itself, over the installed copy.
+  - **macOS:** the new Airgap replaces the old one in Applications. (If
+    Airgap can't write there, the new version opens in Finder to drag over.)
+  - **Linux:** your system asks for your password, then installs the
+    package.
+- An update is installed only if it carries the Airgap release signature
+  and the file matches it. The app checks both twice: when it downloads the
+  file, and again just before it installs it.
+- Airgap looks for a new version when it starts and every few hours. Turn
+  that off in *Settings → General → Check for updates automatically*.
+  *Check for updates* there still works any time.
+- *Later* hides the offer of that version for a day.
+
+### The tray icon's number
+- **The number now shows when a message arrives in the chat you have open**
+  while Airgap is in the tray. Before, you got the notification but no
+  number.
+- **It goes away when you open Airgap.** It counts notifications that came
+  while Airgap wasn't in front of you.
+
 ## v0.19.3 (2026-12-03)
 
 ### Unread count on the tray icon

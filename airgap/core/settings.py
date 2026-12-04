@@ -120,6 +120,8 @@ class AppSettings:
     tor_path: str = ""
     # Re-encode photos before sending (smaller, and without location data).
     shrink_photos: bool = False
+    # Look for a newer Airgap now and then (the apps offer to install it).
+    auto_update_check: bool = True
     # Incoming files up to this size (MiB) download by themselves; larger ones
     # wait until you tap Download. One of AUTO_DOWNLOAD_CHOICES (0 = ask for
     # every file); the second, one of AUTO_DOWNLOAD_RADIO_CHOICES, applies

@@ -2231,6 +2231,8 @@ mark.search-hit.current { background: #f5a623; color: #0c0e14; }
 .share-options .field-row { align-items: flex-start; }
 .update-bar { background: var(--accent); color: #fff; }
 .update-bar button { background: #fff; color: var(--accent); border-color: #fff; }
+.update-bar button.later { background: transparent; color: #fff; }
+.update-bar button:disabled { opacity: 0.6; cursor: default; }
 
 /* ── Synced folders: its own button at the top of the sidebar ── */
 .sync-top-btn {

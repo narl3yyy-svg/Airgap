@@ -837,6 +837,7 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
             return web.json_response({"error": f"STUN servers: {exc}"}, status=400)
         updated.tor_enabled = bool(updated.tor_enabled)
         updated.shrink_photos = bool(updated.shrink_photos)
+        updated.auto_update_check = bool(updated.auto_update_check)
         tor_path = str(updated.tor_path or "").strip()
         if tor_path and not (Path(tor_path).is_file() and Path(tor_path).name.lower() in (
             "tor", "tor.exe"
@@ -928,39 +929,45 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
         return web.json_response({"deleted": ok})
 
     async def update_check(_request: web.Request) -> web.Response:
-        """Asks GitHub for the latest release (only when the user taps Check)."""
+        """Looks up the latest release (when you tap Check, and now and then
+        in the background unless that's turned off)."""
         from airgap.core import updates
-        from airgap.utils.platform import is_android
 
         try:
             info = await updates.check()
         except Exception as e:  # noqa: BLE001 - offline, rate-limited, …
             log.info("Update check failed: %s", e)
             return web.json_response(
-                {"error": "Couldn't reach GitHub to check for updates"}, status=502
+                {"error": "Couldn't check for updates. Are you online?"}, status=502
             )
         updates.last_check.clear()
         updates.last_check.update(info)
-        android = is_android()
+        asset = info.get("asset") or {}
         return web.json_response({
             "current": info["current"], "latest": info["latest"], "newer": info["newer"],
             "page": info["page"], "notes": info["notes"],
-            "can_install": bool(android and info["newer"] and info["apk"] and info["sums_sig"]),
-            "size": (info["apk"] or {}).get("size", 0),
-            "android": android,
+            "can_install": bool(info["newer"] and asset and info["sums_sig"]),
+            "kind": info.get("kind", ""),
+            "size": asset.get("size", 0),
+            "android": info.get("kind") == "apk",
         })
 
     async def update_download(_request: web.Request) -> web.Response:
-        """Android: download the release found by the last check, and verify it."""
+        """The apps: download the release found by the last check, and verify it."""
         from airgap.core import updates
-        from airgap.utils.platform import data_dir, is_android
+        from airgap.utils.platform import data_dir
 
-        if not is_android():
-            return web.json_response({"error": "Only the Android app updates itself"}, status=400)
         info = dict(updates.last_check)
-        if not info.get("newer") or not info.get("apk"):
+        if not info.get("kind"):
+            return web.json_response(
+                {"error": "This copy of Airgap is updated by installing the new version"},
+                status=400,
+            )
+        if not info.get("newer") or not info.get("asset"):
             return web.json_response({"error": "Check for updates first"}, status=409)
-        updates.downloader.start(info, data_dir() / "updates")
+        override = os.environ.get("AIRGAP_UPDATE_DIR", "").strip()
+        folder = Path(override) if override else data_dir() / "updates"
+        updates.downloader.start(info, folder)
         return web.json_response(updates.downloader.status())
 
     async def update_status(_request: web.Request) -> web.Response:
