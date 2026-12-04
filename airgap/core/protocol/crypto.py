@@ -18,11 +18,17 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import (
     X25519PrivateKey,
     X25519PublicKey,
 )
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 NONCE_SIZE = 12
 KEY_SIZE = 32
+# The short form (call audio on a slow radio, CryptoBox.encrypt_short): the
+# counter's low 16 bits instead of a 12-byte nonce, and an 8-byte tag.
+SHORT_COUNTER = struct.Struct(">H")
+SHORT_TAG = 8
+SHORT_OVERHEAD = SHORT_COUNTER.size + SHORT_TAG
 
 
 def identity_hash(public_key_bytes: bytes) -> str:
@@ -234,6 +240,7 @@ class _Receiver:
 
     def __init__(self, key: bytes) -> None:
         self.aes = AESGCM(key)
+        self.key = key
         self.highest = -1
         self.seen: set[int] = set()
 
@@ -360,6 +367,62 @@ class CryptoBox:
         if replayed or failed is None:
             raise ReplayError("replayed or stale message")
         raise failed
+
+    # ── The short form: call audio on a slow radio ──
+    #
+    # Sealed with the same keys and the same counter as everything else (so a
+    # nonce is never used twice), but only the counter's low 16 bits are sent
+    # (the receiver knows the rest from what it has seen) and the tag is cut
+    # to 8 bytes: 10 bytes around a packet instead of 28. On a 2 KB/s radio
+    # that is the difference between a call that fits and one that doesn't.
+    # An 8-byte tag means a forged packet is accepted once in 2**64 tries;
+    # what is inside is DTLS-SRTP media, authenticated again by the browser.
+
+    def encrypt_short(self, plaintext: bytes, aad: bytes = b"") -> bytes:
+        if not self._keys:
+            raise RuntimeError("session keys not established")
+        key = self._keys.send_key
+        nonce, _aes = self.reserve()
+        enc = Cipher(algorithms.AES(key), modes.GCM(nonce)).encryptor()
+        enc.authenticate_additional_data(aad)
+        sealed = enc.update(plaintext) + enc.finalize()
+        self.volume += len(plaintext)
+        return nonce[-SHORT_COUNTER.size:] + sealed + enc.tag[:SHORT_TAG]
+
+    def decrypt_short(self, data: bytes, aad: bytes = b"") -> bytes:
+        if not self._keys or self._recv is None:
+            raise RuntimeError("session keys not established")
+        if len(data) < SHORT_OVERHEAD:
+            raise ValueError("ciphertext too short")
+        (low,) = SHORT_COUNTER.unpack_from(data)
+        sealed, tag = data[SHORT_COUNTER.size : -SHORT_TAG], data[-SHORT_TAG:]
+        receivers = [self._recv]
+        if self._previous is not None and time.monotonic() < self._previous_until:
+            receivers.append(self._previous)
+        span = 1 << (8 * SHORT_COUNTER.size)
+        for receiver in receivers:
+            # The counter nearest to the newest one seen with these low bits.
+            near = max(receiver.highest, 0)
+            counter = (near & ~(span - 1)) | low
+            if counter - near > span // 2 and counter >= span:
+                counter -= span
+            elif near - counter > span // 2:
+                counter += span
+            if receiver.replayed(counter):
+                continue
+            nonce = b"\x00\x00\x00\x00" + struct.pack(">Q", counter)
+            dec = Cipher(
+                algorithms.AES(receiver.key), modes.GCM(nonce, tag, min_tag_length=SHORT_TAG)
+            ).decryptor()
+            dec.authenticate_additional_data(aad)
+            try:
+                plaintext = dec.update(sealed) + dec.finalize()
+            except InvalidTag:
+                continue
+            receiver.accept(counter)
+            self.volume += len(plaintext)
+            return plaintext
+        raise ReplayError("short packet: replayed, stale or not ours")
 
 
 def sign_bytes(private_key: Ed25519PrivateKey, data: bytes) -> bytes:

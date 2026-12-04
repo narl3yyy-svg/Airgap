@@ -1,0 +1,243 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Airgap radio call benchmark</title>
+<style>body{margin:0;background:#111;color:#ccc;font:13px monospace}#log{white-space:pre}</style>
+</head><body>
+<audio id="aa" autoplay muted></audio><audio id="ab" autoplay muted></audio>
+<div id="log">starting…</div>
+<script type="module">
+/* A voice call between two RTCPeerConnections in this page, each through its
+ * own Airgap node's relay; the nodes carry the voice over a (simulated)
+ * serial radio. Side A "talks": bursts of a speech-like sound with pauses.
+ * The other side hears them through WebAudio on the same clock, so the delay
+ * from mouth to ear is measured, not estimated. The call is made exactly as
+ * the app makes it (call_tuning.js, with the plan the node gives). */
+import * as tuning from "/static/call_tuning.js";
+
+const P = new URLSearchParams(location.search);
+const SECS = +P.get("secs") || 30;
+const BOTH = P.get("both") === "1";      // B talks too (in A's pauses)
+const LEGACY = P.get("legacy") === "1";  // the call as 0.19.5 made it
+const log = (s) => { document.getElementById("log").textContent += "\n" + s; console.log(s); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const ac = new AudioContext({ sampleRate: 48000 });
+await ac.resume();
+const PERIOD = 1.6, TALK = 0.9;  // s: a talk spurt and the pause after it
+
+/** A "voice": a buzz with moving formants (so Opus treats it as speech),
+ *  on for TALK seconds every PERIOD, starting at `offset`. Returns the
+ *  stream and the list of times (AudioContext clock) each spurt starts. */
+function talker(offset) {
+  const dest = ac.createMediaStreamDestination();
+  const gain = ac.createGain();
+  gain.gain.value = 0;
+  const osc = ac.createOscillator();
+  osc.type = "sawtooth";
+  osc.frequency.value = 140;
+  const f1 = ac.createBiquadFilter(); f1.type = "bandpass"; f1.frequency.value = 700; f1.Q.value = 4;
+  const f2 = ac.createBiquadFilter(); f2.type = "bandpass"; f2.frequency.value = 1500; f2.Q.value = 5;
+  osc.connect(f1).connect(gain); osc.connect(f2).connect(gain);
+  gain.connect(dest);
+  osc.start();
+  const starts = [];
+  const t0 = ac.currentTime + 1.0 + offset;
+  for (let t = t0; t < t0 + SECS + 20; t += PERIOD) {
+    starts.push(t);
+    gain.gain.setValueAtTime(0, t);
+    gain.gain.linearRampToValueAtTime(0.9, t + 0.004);
+    gain.gain.setValueAtTime(0.9, t + TALK - 0.01);
+    gain.gain.linearRampToValueAtTime(0, t + TALK);
+    f1.frequency.setValueAtTime(500 + 400 * Math.random(), t);
+    f1.frequency.linearRampToValueAtTime(500 + 400 * Math.random(), t + TALK);
+  }
+  return { stream: dest.stream, starts };
+}
+
+/** When each spurt is heard: the first moment the level rises after a
+ *  pause, on the AudioContext clock. */
+function listener(stream) {
+  const src = ac.createMediaStreamSource(stream);
+  const node = ac.createScriptProcessor(256, 1, 1);
+  const mute = ac.createGain(); mute.gain.value = 0;
+  src.connect(node).connect(mute).connect(ac.destination);
+  const onsets = [];
+  let quietSince = -1, loud = false, heard = 0;
+  node.onaudioprocess = (ev) => {
+    const d = ev.inputBuffer.getChannelData(0);
+    const base = ev.playbackTime - d.length / ac.sampleRate;
+    for (let i = 0; i < d.length; i += 16) {
+      let e = 0;
+      for (let j = i; j < i + 16 && j < d.length; j++) e = Math.max(e, Math.abs(d[j]));
+      const t = base + i / ac.sampleRate;
+      if (e > 0.02) {
+        heard++;
+        if (!loud && (quietSince < 0 || t - quietSince > 0.25)) onsets.push(t);
+        loud = true; quietSince = -1;
+      } else if (loud) { loud = false; quietSince = t; }
+      else if (quietSince < 0) quietSince = t;
+    }
+  };
+  return { onsets, heard: () => heard };
+}
+
+async function ice(side) {
+  const res = await fetch(`/ice?side=${side}`);
+  const { narrow, radio, ...rtc } = await res.json();
+  return { rtc, narrow, radio };
+}
+
+const cfgA = await ice("a"), cfgB = await ice("b");
+log(`plan a: ${JSON.stringify(cfgA.radio)}`);
+if (cfgA.narrow && cfgA.radio && !cfgA.radio.voice) {
+  await fetch("/result", { method: "POST", body: JSON.stringify({ refused: "too slow for a call", plan: cfgA.radio }) });
+  throw new Error("too slow");
+}
+const voiceOf = (cfg) => (LEGACY ? tuning.RADIO_VOICE : (cfg.radio?.voice || tuning.RADIO_VOICE));
+/** 0.19.5: Opus at 8 kbit/s in 60 ms packets, the rest of the SDP untouched. */
+function legacySdp(sdp) {
+  const pt = /a=rtpmap:(\d+) opus\/48000/i.exec(sdp)?.[1];
+  const params = "maxaveragebitrate=8000;maxplaybackrate=16000;stereo=0;sprop-stereo=0;useinbandfec=1;usedtx=1";
+  const fmtp = new RegExp(`^a=fmtp:${pt} ([^\\r\\n]*)`, "m");
+  let out = sdp.replace(/^a=(max)?ptime:[^\r\n]*\r?\n/gm, "");
+  out = out.replace(fmtp, (_w, existing) => `a=fmtp:${pt} ${existing};${params}`);
+  return out.replace(fmtp, (whole) => `${whole}\r\na=ptime:60\r\na=maxptime:60`);
+}
+const munge = (sdp, cfg) => (LEGACY ? legacySdp(sdp) : tuning.radioVoiceSdp(sdp, voiceOf(cfg)));
+
+const pcA = new RTCPeerConnection({ ...cfgA.rtc, bundlePolicy: "max-bundle" });
+const pcB = new RTCPeerConnection({ ...cfgB.rtc, bundlePolicy: "max-bundle" });
+pcA.onicecandidate = (e) => e.candidate && pcB.addIceCandidate(e.candidate).catch(() => {});
+pcB.onicecandidate = (e) => e.candidate && pcA.addIceCandidate(e.candidate).catch(() => {});
+const talkA = talker(0), talkB = talker(PERIOD / 2 + 0.05);
+if (!BOTH) talkB.stream.getAudioTracks()[0].enabled = false;
+talkA.stream.getTracks().forEach((t) => pcA.addTrack(t, talkA.stream));
+talkB.stream.getTracks().forEach((t) => pcB.addTrack(t, talkB.stream));
+if (LEGACY) pcA.addTransceiver("video", { direction: "sendrecv" });  // (0.19.5: every call had a video slot)
+// A picture too, where the line is fast enough for one: a moving test card.
+const VIDEO = !LEGACY && P.get("video") === "1" && cfgA.radio?.video;
+if (VIDEO) {
+  const v = cfgA.radio.video;
+  const canvas = Object.assign(document.createElement("canvas"), { width: v.width, height: v.height });
+  const g = canvas.getContext("2d");
+  let n = 0;
+  setInterval(() => {
+    n++;
+    g.fillStyle = "#234"; g.fillRect(0, 0, v.width, v.height);
+    g.fillStyle = "#fc6"; g.beginPath();
+    g.arc(v.width / 2 + 90 * Math.sin(n / 9), v.height / 2 + 60 * Math.cos(n / 13), 40, 0, 7); g.fill();
+    g.fillStyle = "#fff"; g.font = "20px monospace"; g.fillText(String(n), 10, 24);
+  }, 1000 / v.fps);
+  const track = canvas.captureStream(v.fps).getVideoTracks()[0];
+  pcA.addTransceiver(track, { direction: "sendonly", sendEncodings: [{ maxBitrate: v.bitrate, maxFramerate: v.fps }] });
+}
+let hearB = null, hearA = null;
+pcB.ontrack = (e) => { document.getElementById("ab").srcObject = e.streams[0]; hearB = listener(e.streams[0]); };
+pcA.ontrack = (e) => { document.getElementById("aa").srcObject = e.streams[0]; hearA = listener(e.streams[0]); };
+
+const t0 = performance.now();
+for (const [name, pc] of [["a", pcA], ["b", pcB]]) {
+  pc.addEventListener("iceconnectionstatechange", () => log(`${Math.round(performance.now() - t0)} ms ${name} ice ${pc.iceConnectionState}`));
+  pc.addEventListener("icegatheringstatechange", () => log(`${name} gathering ${pc.iceGatheringState}`));
+  pc.addEventListener("icecandidate", (e) => log(`${name} cand ${e.candidate?.candidate}`));
+  pc.addEventListener("icecandidateerror", (e) => log(`${name} cand error ${e.errorCode} ${e.errorText} ${e.url}`));
+  pc.addEventListener("connectionstatechange", () => log(`${Math.round(performance.now() - t0)} ms ${name} ${pc.connectionState}`));
+}
+const offer = await pcA.createOffer();
+await pcA.setLocalDescription({ type: "offer", sdp: munge(offer.sdp, cfgA) });
+await pcB.setRemoteDescription(pcA.localDescription);
+const answer = await pcB.createAnswer();
+await pcB.setLocalDescription({ type: "answer", sdp: munge(answer.sdp, cfgB) });
+await pcA.setRemoteDescription(pcB.localDescription);
+const sdpBytes = { offer: pcA.localDescription.sdp.length, answer: pcB.localDescription.sdp.length };
+if (!LEGACY) {
+  await tuning.limitVoiceSender(pcA, voiceOf(cfgA)); await tuning.limitVoiceSender(pcB, voiceOf(cfgB));
+  tuning.tuneVoiceReceivers(pcA); tuning.tuneVoiceReceivers(pcB);
+}
+await new Promise((resolve, reject) => {
+  const check = () => {
+    if (pcA.connectionState === "connected" && pcB.connectionState === "connected") resolve();
+    if (pcA.connectionState === "failed" || pcB.connectionState === "failed") reject(new Error("call failed"));
+  };
+  pcA.onconnectionstatechange = pcB.onconnectionstatechange = check;
+  setTimeout(() => reject(new Error("call didn't connect in 90 s")), 90000);
+  check();
+}).catch(async (err) => {
+  await fetch("/result", { method: "POST", body: JSON.stringify({ error: String(err.message) }) });
+  throw err;
+});
+const connectMs = Math.round(performance.now() - t0);
+log(`connected in ${connectMs} ms`);
+await fetch("/mark?what=start");
+
+async function stats(pc) {
+  const out = {};
+  (await pc.getStats()).forEach((r) => {
+    if (r.type === "outbound-rtp" && r.kind === "audio") out.sent = { bytes: r.bytesSent, headerBytes: r.headerBytesSent, packets: r.packetsSent };
+    if (r.type === "inbound-rtp" && r.kind === "video") out.video = {
+      frames: r.framesDecoded, dropped: r.framesDropped, freezes: r.freezeCount, bytes: r.bytesReceived,
+      lost: r.packetsLost, packets: r.packetsReceived, width: r.frameWidth, height: r.frameHeight,
+      jitterBufferDelay: r.jitterBufferDelay, emitted: r.jitterBufferEmittedCount,
+    };
+    if (r.type === "inbound-rtp" && r.kind === "audio") out.got = {
+      packets: r.packetsReceived, lost: r.packetsLost, jitter: r.jitter,
+      jitterBufferDelay: r.jitterBufferDelay, emitted: r.jitterBufferEmittedCount,
+      concealed: r.concealedSamples, total: r.totalSamplesReceived,
+    };
+  });
+  return out;
+}
+await sleep(4000);  // (warm up: the first packets set up the stream)
+const warmAt = ac.currentTime;
+const s0 = { a: await stats(pcA), b: await stats(pcB) };
+const m0 = performance.now();
+await sleep(SECS * 1000);
+const s1 = { a: await stats(pcA), b: await stats(pcB) };
+const secs = (performance.now() - m0) / 1000;
+await fetch("/mark?what=end");
+
+/** Each spurt's delay: the first onset heard after it started. */
+function delays(starts, onsets) {
+  const out = [];
+  for (const start of starts) {
+    if (start < warmAt || start > ac.currentTime - PERIOD) continue;
+    const heard = onsets.find((t) => t >= start && t < start + PERIOD * 0.9);
+    out.push(heard === undefined ? null : (heard - start) * 1000);
+  }
+  return out;
+}
+const summary = (list) => {
+  const got = list.filter((v) => v !== null).sort((x, y) => x - y);
+  const q = (p) => (got.length ? Math.round(got[Math.min(got.length - 1, Math.floor(p * got.length))]) : null);
+  return { spurts: list.length, heard: got.length, p50: q(0.5), p90: q(0.9), max: q(1) };
+};
+const dir = (from0, from1, to0, to1) => {
+  const packets = from1.sent.packets - from0.sent.packets;
+  const emitted = to1.got.emitted - to0.got.emitted;
+  return {
+    packets_per_s: +(packets / secs).toFixed(1),
+    rtp_payload_bytes: packets ? Math.round((from1.sent.bytes - from0.sent.bytes) / packets) : 0,
+    rtp_header_bytes: packets ? Math.round((from1.sent.headerBytes - from0.sent.headerBytes) / packets) : 0,
+    lost_pct: +(100 * (to1.got.lost - to0.got.lost) / Math.max(1, packets)).toFixed(1),
+    jitter_buffer_ms: emitted ? Math.round(1000 * (to1.got.jitterBufferDelay - to0.got.jitterBufferDelay) / emitted) : null,
+    concealed_pct: +(100 * (to1.got.concealed - to0.got.concealed) / Math.max(1, to1.got.total - to0.got.total)).toFixed(1),
+  };
+};
+const result = {
+  legacy: LEGACY, both: BOTH, secs: Math.round(secs), connect_ms: connectMs, sdp_bytes: sdpBytes,
+  plan: cfgA.radio || null, voice: voiceOf(cfgA),
+  a_to_b: { ...dir(s0.a, s1.a, s0.b, s1.b), mouth_to_ear_ms: summary(delays(talkA.starts, hearB?.onsets || [])) },
+  video: VIDEO && s1.b.video ? {
+    plan: cfgA.radio.video, size: `${s1.b.video.width}x${s1.b.video.height}`,
+    fps: +((s1.b.video.frames - (s0.b.video?.frames || 0)) / secs).toFixed(1),
+    kbit_per_s: Math.round(8 * (s1.b.video.bytes - (s0.b.video?.bytes || 0)) / secs / 1000),
+    lost_pct: +(100 * (s1.b.video.lost - (s0.b.video?.lost || 0))
+      / Math.max(1, s1.b.video.packets - (s0.b.video?.packets || 0))).toFixed(1),
+    freezes: s1.b.video.freezes - (s0.b.video?.freezes || 0),
+    buffer_ms: Math.round(1000 * (s1.b.video.jitterBufferDelay - (s0.b.video?.jitterBufferDelay || 0))
+      / Math.max(1, s1.b.video.emitted - (s0.b.video?.emitted || 0))),
+  } : null,
+  b_to_a: BOTH ? { ...dir(s0.b, s1.b, s0.a, s1.a), mouth_to_ear_ms: summary(delays(talkB.starts, hearA?.onsets || [])) } : null,
+};
+log(JSON.stringify(result, null, 1));
+await fetch("/result", { method: "POST", body: JSON.stringify(result) });
+</script></body></html>

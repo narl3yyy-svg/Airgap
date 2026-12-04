@@ -1,11 +1,10 @@
-"""Moving between the serial radio and Wi-Fi / the internet: sessions follow at
-once, and a file that was moving finishes on the new path."""
+"""The serial setting decides the path: on, contacts are reached over the
+serial device only; off, over the network. Nothing switches by itself."""
 
 from __future__ import annotations
 
 import asyncio
 import os
-import time
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -17,8 +16,6 @@ from airgap.core.protocol.crypto import CryptoBox, SessionKeys
 from airgap.transports import android_serial
 from tests.test_e2e_nodes import make_node, wait_for
 from tests.test_radio import PORTS, _befriend, _on_radio
-
-pytestmark = pytest.mark.slow  # (all of them simulate radios and network switches)
 
 
 @pytest.fixture
@@ -58,13 +55,22 @@ def _on_tcp(x: MessagingBackend, y: MessagingBackend) -> bool:
     return bool(link and link.up and link.transport == "tcp")
 
 
-@pytest.mark.parametrize("how", ["wifi_takes_over", "radio_off", "radio_silent"])
-async def test_a_file_moving_on_the_radio_finishes_on_wifi(
-    radio_pair: Any, tmp_path: Any, how: str
+async def _serial(node: MessagingBackend, on: bool) -> None:
+    """What saving Settings → Serial does (``AirgapNode.apply_settings``)."""
+    node.config.enable_serial = on
+    await node.apply_serial_transport()
+    if on:
+        await node.close_network_sessions()
+
+
+@pytest.mark.slow
+async def test_a_file_moving_on_the_radio_finishes_on_wifi_once_serial_is_off(
+    radio_pair: Any, tmp_path: Any
 ) -> None:
-    """0.13.7: the receiver had every byte but the file never finished (the
-    sender's hash had skipped the part resent on the new path)."""
-    a, b, bridge = radio_pair
+    """Both turn serial off in the middle of a file: it finishes over the
+    network, complete (0.13.7: the receiver had every byte but the file never
+    finished; the sender's hash had skipped the part resent on the new path)."""
+    a, b, _bridge = radio_pair
     src = tmp_path / "shot.png"
     payload = os.urandom(132 * 1024)
     src.write_bytes(payload)
@@ -72,62 +78,85 @@ async def test_a_file_moving_on_the_radio_finishes_on_wifi(
     assert await wait_for(lambda: tid in a._transfers and a._transfers[tid].offset > 16 * 1024,
                           timeout=120)
     _learn_addresses(a, b)
-    started = time.monotonic()
-    if how == "radio_off":
-        for node in (a, b):
-            node.config.enable_serial = False
-            await node.apply_serial_transport()
-    elif how == "radio_silent":
-        bridge.loss = 1.0  # out of range
     for node in (a, b):
-        await node.addresses_changed()  # (each phone: its network changed)
-    assert await wait_for(lambda: a._transfers[tid].state.value == "complete", timeout=30)
-    assert time.monotonic() - started < 10
+        await _serial(node, False)
+    for node in (a, b):
+        await node.addresses_changed()
+    assert await wait_for(lambda: a._transfers[tid].state.value == "complete", timeout=40)
     assert a._transfers[tid].path.read_bytes() == payload
     assert await wait_for(lambda: b._transfers[tid].state.value == "complete", timeout=10)
     assert _on_tcp(a, b) and _on_tcp(b, a)
 
 
-async def test_one_phone_leaving_the_radio_reconnects_over_the_internet(
-    radio_pair: Any, monkeypatch: Any
-) -> None:
-    """One phone switches its radio off; the other still has the radio
-    session. They're on different networks: both are back on the internet in
-    seconds (the radio session is checked as soon as the contact dials)."""
+@pytest.mark.slow
+async def test_serial_on_means_serial_only_and_off_means_the_network(radio_pair: Any) -> None:
+    """One phone turns serial off: the other, still on serial, refuses it on
+    the network (no failover). Both off: the network. Both on again: the
+    network session is closed and they're back on the serial device."""
     a, b, _bridge = radio_pair
-    for node in (a, b):
-        monkeypatch.setattr(node, "_tcp_peer_on_lan", lambda peer_id: False)
-    _learn_addresses(a, b)
-    started = time.monotonic()
-    a.config.enable_serial = False
-    await a.apply_serial_transport()
-    assert await wait_for(lambda: _on_tcp(a, b) and _on_tcp(b, a), timeout=30)
-    assert time.monotonic() - started < 15
     ah, bh = a.identities["tcp"].hash_id, b.identities["tcp"].hash_id
-    await a.send_message(bh, "over the internet")
-    await b.send_message(ah, "and back")
+    _learn_addresses(a, b)
+    await _serial(a, False)
+    assert a.serial_transport is None and not a.serial_only(bh) and b.serial_only(ah)
+    assert b.tcp_transport is not None
+    await a.connect_to_peer(bh, host="127.0.0.1", port=b.tcp_transport.port, force=True)
+    await asyncio.sleep(4)
+    assert not _on_tcp(b, a) and not _on_tcp(a, b)  # refused: b uses serial only
+    await _serial(b, False)
+    await a.connect_to_peer(bh, host="127.0.0.1", port=b.tcp_transport.port, force=True)
+    assert await wait_for(lambda: _on_tcp(a, b) and _on_tcp(b, a), timeout=30)
+    await a.send_message(bh, "over the network")
     assert await wait_for(
-        lambda: any(m["text"] == "over the internet" for m in b.get_messages())
-        and any(m["text"] == "and back" for m in a.get_messages()), timeout=20)
-
-
-async def test_a_working_radio_session_still_wins_over_the_internet(
-    radio_pair: Any, monkeypatch: Any
-) -> None:
-    """While the radio carries traffic, an internet session is refused, and
-    the check that follows finds the radio answering: nothing changes."""
-    a, b, _bridge = radio_pair
+        lambda: any(m["text"] == "over the network" for m in b.get_messages()), timeout=20)
     for node in (a, b):
-        monkeypatch.setattr(node, "_tcp_peer_on_lan", lambda peer_id: False)
-    bh = b.identities["tcp"].hash_id
-    assert a.tcp_transport is not None and b.tcp_transport is not None
-    await a.ping_peer(bh)
-    await asyncio.sleep(1)
-    # a keeps its radio session and still offers an internet path
-    peer_id = await a.tcp_transport.connect("127.0.0.1", b.tcp_transport.port)
-    assert await a._send_upgrade_handshake(bh, peer_id) is not None
-    await asyncio.sleep(8)  # (longer than the radio check)
-    assert _on_radio(b, a) and _on_radio(a, b)
+        await _serial(node, True)
+    assert not _on_tcp(a, b) and not _on_tcp(b, a)  # closed at once
+    assert await wait_for(lambda: _on_radio(a, b) and _on_radio(b, a), timeout=60)
+    await b.send_message(ah, "over serial")
+    assert await wait_for(
+        lambda: any(m["text"] == "over serial" for m in a.get_messages()), timeout=30)
+    assert not any(link.transport == "tcp" for n in (a, b) for link in n._links.values())
+
+
+async def test_a_session_over_the_internet_moves_to_a_shared_wifi(
+    tmp_path: Any, monkeypatch: Any
+) -> None:
+    """Serial off: Wi-Fi first, the internet second. Two phones connected
+    over the internet (mobile data) join the same Wi-Fi: the session moves
+    there by itself, and stays."""
+    a, b = make_node(tmp_path, "alice"), make_node(tmp_path, "bob")
+    for node in (a, b):
+        await node.start()
+    try:
+        _befriend(a, b)
+        _befriend(b, a)
+        ah, bh = a.identities["tcp"].hash_id, b.identities["tcp"].hash_id
+        assert b.tcp_transport is not None
+        assert await a.connect_to_peer(bh, host="127.0.0.1", port=b.tcp_transport.port)
+        assert await wait_for(lambda: _on_tcp(a, b) and _on_tcp(b, a), timeout=15)
+        _learn_addresses(a, b)
+        low, high = sorted((a, b), key=lambda n: n.identities["tcp"].hash_id)
+        hh, link = high.identities["tcp"].hash_id, low.get_link(high.identities["tcp"].hash_id)
+        assert link is not None and not low._link_over_internet(link)  # (loopback: "our LAN")
+        first = link.transport_peer_id
+        await low.maintain_paths()
+        await asyncio.sleep(1)
+        assert low.get_link(hh) is link  # on the Wi-Fi already: nothing to do
+        # The same session, had it come over the internet:
+        for node in (a, b):
+            monkeypatch.setattr(node, "_link_over_internet",
+                                lambda lk, first=first: lk.transport_peer_id == first)
+        low.check_paths_now()
+        assert await wait_for(
+            lambda: (now := low.get_link(hh)) is not None and now.up
+            and now.transport_peer_id != first, timeout=15)
+        await a.send_message(bh, "on the wifi")
+        assert await wait_for(
+            lambda: any(m["text"] == "on the wifi" for m in b.get_messages()), timeout=15)
+        assert _on_tcp(a, b) and _on_tcp(b, a) and ah
+    finally:
+        for node in (a, b):
+            await node.stop()
 
 
 def test_installing_the_same_keys_again_never_reuses_a_nonce() -> None:
@@ -139,39 +168,3 @@ def test_installing_the_same_keys_again_never_reuses_a_nonce() -> None:
     assert first != second and box.epoch == 1
     box.set_keys(SessionKeys(send_key=os.urandom(32), recv_key=os.urandom(32), salt=b""))
     assert box.epoch == 2  # new keys: the counter may start over
-
-
-@pytest.mark.parametrize("who", ["lower", "higher"])
-async def test_wifi_off_on_one_phone_moves_both_to_the_radio(
-    radio_pair: Any, monkeypatch: Any, who: str
-) -> None:
-    """Both on the same Wi-Fi (that beats the radio), radios plugged in. One
-    phone loses its Wi-Fi; the other's session looks fine to it (no goodbye
-    arrives). The first phone's beacon tells the other: both are on the radio
-    within seconds, whichever of them would normally dial."""
-    a, b, _bridge = radio_pair
-    _learn_addresses(a, b)
-    for node in (a, b):
-        await node.addresses_changed()
-    assert await wait_for(lambda: _on_tcp(a, b) and _on_tcp(b, a), timeout=30)
-    low, high = sorted((a, b), key=lambda n: n.identities["tcp"].hash_id)
-    off, other = (low, high) if who == "lower" else (high, low)
-    oh = other.identities["tcp"].hash_id
-    real_send = off._send_raw
-
-    async def no_wifi(peer_id: str, transport: str, packet: bytes) -> None:
-        if transport == "serial":
-            await real_send(peer_id, transport, packet)
-
-    async def no_dial(*_a: Any, **_k: Any) -> str:
-        raise OSError("network unreachable")
-
-    monkeypatch.setattr(off, "_send_raw", no_wifi)
-    assert off.tcp_transport is not None
-    monkeypatch.setattr(off.tcp_transport, "connect", no_dial)
-    if off.tcp_transport._server is not None:
-        off.tcp_transport._server.close()  # (nothing reaches it over the Wi-Fi either)
-    started = time.monotonic()
-    off.remove_link(oh)  # (its Wi-Fi is gone: no goodbye reaches the other phone)
-    assert await wait_for(lambda: _on_radio(off, other) and _on_radio(other, off), timeout=60)
-    assert time.monotonic() - started < 20

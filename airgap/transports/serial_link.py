@@ -28,7 +28,12 @@ makes the line reliable:
 Three lanes share the line:
 
 - **datagrams** (call audio): one packet each, never acknowledged or resent
-  (a late voice packet is useless), sent at once between the other packets;
+  (a late voice packet is useless), sent at once between the other packets.
+  They never queue up in the adapter or the radio: a datagram is written only
+  when what was written before has left the line (at the rate the line
+  really carries), and one that waited too long is dropped, so a call's
+  delay stays about one packet however slow the radio is. File data waits
+  while a call is talking;
 - **urgent** messages (chat, confirmations, call setup, pings): ahead of
 - **bulk** messages (file data), which only go out when nothing urgent waits.
 
@@ -52,6 +57,14 @@ from dataclasses import dataclass, field
 MAGIC = b"\x5a\xa6"
 K_DATA, K_ACK, K_DATA_NOACK, K_DATA_LAST = 1, 2, 3, 4  # LAST: end of a turn, answer now
 K_DATAGRAM = 5  # one packet, unacknowledged (call audio)
+# The same with a 4-byte header and a 16-bit checksum (6 bytes around the
+# payload instead of 14): on a 2 KB/s radio, 8 bytes a voice packet is 10 %.
+# (Its payload is sealed and authenticated by the session; the checksum only
+# finds the packet's end.) Airgap 0.19.6 and later.
+K_DATAGRAM_SHORT = 6
+SHORT_HDR = struct.Struct(">2sBB")  # magic, kind, payload length
+CRC16 = struct.Struct(">H")
+SHORT_MARK = b"\xe1"  # what a short datagram's payload is delivered with in front
 DATA_HDR = struct.Struct(">2sBHHHB")  # magic, kind, message id, index, count, payload length
 ACK_HDR = struct.Struct(">2sBHHB")  # magic, kind, message id, count, bitmap length
 ACK_RATE = struct.Struct(">H")  # after the bitmap: the rate the turn arrived at (bytes/s)
@@ -84,7 +97,17 @@ BATCH = 8  # packets per write at most (each write is a USB transfer)…
 BATCH_TIME = 0.12  # …and about this much air time: a radio's small buffer isn't flooded
 QUEUE_MAX = 256
 MAX_DATAGRAM = 255  # payload bytes of a datagram packet (one-byte length)
-DATAGRAM_QUEUE = 8  # datagrams waiting at most; older ones are dropped (they'd be stale)
+# Datagrams wait at most this long, and no more of them than the line carries
+# in that time: older ones are dropped (they'd be stale).
+DATAGRAM_MAX_WAIT = 0.2
+DATAGRAM_BACKLOG = 0.03  # s of earlier bytes still on the line when a datagram is written
+VOICE_HOLDS_BULK = 0.4  # s after a datagram: file data waits (a call is talking)…
+VOICE_HOLD_MAX = 3.0  # …this long at most before it takes one (short) turn anyway
+# What rides along with the voice (the call's keep-alives and reports) goes
+# when no voice is waiting, and may wait longer for that.
+DATAGRAM_LOW_MAX_WAIT = 1.0
+SMALL_PACKET_SHARE = 0.8
+SHARED_AIR_BELOW = 0.6  # of the serial line's speed: slower than that is a radio's air
 
 
 @dataclass
@@ -165,6 +188,11 @@ class SerialLink:
         self.max_rate = max(MIN_RATE, baudrate / 10)  # 10 bits per byte on the line
         self.stats = LinkStats(rate=self.max_rate, rtt=0.5)
         self._rate_samples: deque[float] = deque(maxlen=RATE_SAMPLES)
+        # The rate the other side's turns arrived at: the same air carries
+        # ours, so it stands in until our own turns were measured.
+        self._heard_rates: deque[float] = deque(maxlen=RATE_SAMPLES)
+        self._heard_recent: deque[tuple[float, int]] = deque()  # datagrams in: (when, size)
+        self._heard_bytes = 0
         self._pace_turn = 0
         self._buf = bytearray()
         self._urgent: deque[_Outgoing] = deque()
@@ -177,8 +205,12 @@ class SerialLink:
         # tag -> last seq a cancel covers: older messages with the tag are dropped,
         # newer ones (the same file resent or resumed) go out.
         self._cancelled: OrderedDict[str, int] = OrderedDict()
-        self._datagrams: deque[bytes] = deque()
+        # Waiting datagrams, (queued at, packet): voice, and what rides along.
+        self._datagrams: deque[tuple[float, bytes]] = deque()
+        self._datagrams_low: deque[tuple[float, bytes]] = deque()
         self._datagram_ready = asyncio.Event()
+        self._datagram_at = 0.0  # monotonic time a datagram was last queued
+        self._line_free = 0.0  # monotonic time what we wrote will have left the line
         self._tasks: list[asyncio.Task[None]] = []
         self._next_id = random.getrandbits(16)
         self._acked: dict[int, set[int]] = {}
@@ -283,30 +315,106 @@ class SerialLink:
     def _is_cancelled(self, item: _Outgoing) -> bool:
         return bool(item.tag) and item.seq <= self._cancelled.get(item.tag, 0)
 
-    def send_datagram(self, data: bytes) -> bool:
+    def line_rate(self) -> float:
+        """Bytes a second the line really carries to the other side: what its
+        answers measured (a radio's air rate), else the serial line's speed."""
+        if self._rate_samples:
+            # (the best of the last turns: one measured while the other side
+            # was talking too got only part of the air)
+            return max(MIN_RATE, min(self.max_rate, max(self._rate_samples)))
+        if self._heard_rates:
+            return max(MIN_RATE, min(self.max_rate, max(self._heard_rates)))
+        return self.max_rate
+
+    def shared_air(self) -> bool:
+        """The line is much slower than the serial port: a radio, and most
+        radios this slow send one way at a time. What the other side sends
+        then takes the air from us too."""
+        return self.line_rate() < SHARED_AIR_BELOW * self.max_rate
+
+    def our_share(self) -> float:
+        """Bytes a second of the line that are ours right now. On a shared
+        air the other side's voice takes its part: what it used in the last
+        second is left to it, up to half the line (it leaves us ours the same
+        way, so two people talking at once each get half and neither radio
+        fills up; one talking alone gets nearly all of it)."""
+        if not self.shared_air():
+            return self.line_rate()
+        # (a radio sends each small packet with its own preamble and waits
+        # between sending and receiving: it carries less in voice packets
+        # than in the long turns its rate was measured with)
+        rate = self.line_rate() * SMALL_PACKET_SHARE
+        now = time.monotonic()
+        heard = self._heard_recent
+        while heard and now - heard[0][0] > 1.0:
+            self._heard_bytes -= heard.popleft()[1]
+        return max(rate / 2, rate - self._heard_bytes)
+
+    def _wrote(self, size: int) -> None:
+        now = time.monotonic()
+        self._line_free = max(now, self._line_free) + size / self.our_share()
+
+    def _heard(self, size: int) -> None:
+        """A voice packet came in (see :meth:`our_share`)."""
+        self._heard_recent.append((time.monotonic(), size))
+        self._heard_bytes += size
+
+    def send_datagram(self, data: bytes, *, short: bool = False, low: bool = False) -> bool:
         """Send ``data`` as one unacknowledged packet, ahead of everything
-        else. False if it doesn't fit in one packet (send it reliably)."""
+        else. False if it doesn't fit in one packet. ``short``: the compact
+        packet (the other side must be 0.19.6 or later; it gets the payload
+        with ``SHORT_MARK`` in front). ``low``: not voice (it goes when no
+        voice is waiting)."""
         if len(data) > MAX_DATAGRAM:
             return False
-        if len(self._datagrams) >= DATAGRAM_QUEUE:
-            self._datagrams.popleft()
+        if short:
+            head = SHORT_HDR.pack(MAGIC, K_DATAGRAM_SHORT, len(data)) + data
+            packet = head + CRC16.pack(zlib.crc32(head) & 0xFFFF)
+        else:
+            packet = self._data_packet(K_DATAGRAM, 0, 0, 1, data)
+        now = time.monotonic()
+        queue = self._datagrams_low if low else self._datagrams
+        queue.append((now, packet))
+        self._datagram_at = now
+        # More waiting than the line carries in time: the oldest are stale.
+        wait = DATAGRAM_LOW_MAX_WAIT if low else DATAGRAM_MAX_WAIT
+        room = max(2 * len(packet), self.our_share() * wait)
+        while len(queue) > 1 and sum(len(pkt) for _at, pkt in queue) > room:
+            queue.popleft()
             self.stats.datagrams_dropped += 1
-        self._datagrams.append(data)
         self._datagram_ready.set()
         return True
+
+    def voice_active(self) -> bool:
+        """A call is sending right now (file data waits)."""
+        return time.monotonic() - self._datagram_at < VOICE_HOLDS_BULK
 
     async def _datagram_loop(self) -> None:
         while True:
             await self._datagram_ready.wait()
             self._datagram_ready.clear()
-            while self._datagrams:
-                packet = self._data_packet(K_DATAGRAM, 0, 0, 1, self._datagrams.popleft())
+            while self._datagrams or self._datagrams_low:
+                # Not into a full line: bytes written now would wait in the
+                # adapter and the radio (seconds, on a slow one) while newer
+                # voice piles up behind them.
+                wait = self._line_free - time.monotonic() - DATAGRAM_BACKLOG
+                if wait > 0:
+                    await asyncio.sleep(min(wait, 0.02))
+                    continue
+                low = not self._datagrams
+                queued, packet = (self._datagrams_low if low else self._datagrams).popleft()
+                limit = DATAGRAM_LOW_MAX_WAIT if low else DATAGRAM_MAX_WAIT
+                if time.monotonic() - queued > limit:
+                    self.stats.datagrams_dropped += 1
+                    continue
                 try:
                     async with self._write_lock:
                         await self._write(packet)
                 except Exception:  # noqa: BLE001 - the transport notices a dead line
                     self._datagrams.clear()
+                    self._datagrams_low.clear()
                     break
+                self._wrote(len(packet))
                 self.stats.bytes_out += len(packet)
                 self.stats.datagrams_out += 1
 
@@ -367,12 +475,13 @@ class SerialLink:
         batch = max(-(-256 // size), min(BATCH, int(rate * BATCH_TIME / size)))
         sent = 0
         for i in range(0, len(packets), batch):
-            if yield_to_urgent and sent and self._urgent_waiting:
+            if yield_to_urgent and sent and (self._urgent_waiting or self.voice_active()):
                 break
             data = b"".join(packets[i : i + batch])
             started = time.monotonic()
             async with self._write_lock:
                 await self._write(data)
+            self._wrote(len(data))
             self.stats.bytes_out += len(data)
             sent += len(packets[i : i + batch])
             pause = len(data) / rate - (time.monotonic() - started)
@@ -455,6 +564,12 @@ class SerialLink:
                     # wait, longer each time, gets the two out of step.
                     slot = max(0.05, 3 * PACKET / self.stats.rate + self._burst_gap)
                     await asyncio.sleep(random.uniform(0, slot * min(16, 2**unanswered)))
+                if not urgent:
+                    # A call is talking: file data waits for a pause (at most
+                    # a few seconds at a time, so a transfer never stalls).
+                    held = time.monotonic()
+                    while self.voice_active() and time.monotonic() - held < VOICE_HOLD_MAX:
+                        await asyncio.sleep(0.1)
                 await self._take_turn(urgent)
                 try:
                     await self._wait_quiet(defer=not urgent)
@@ -635,9 +750,25 @@ class SerialLink:
                 self._good()
                 if kind == K_DATAGRAM:
                     self.stats.datagrams_in += 1
+                    self._heard(total)
                     await self._deliver(body[DATA_HDR.size :])
                 else:
                     await self._on_data(kind, msg_id, idx, count, body[DATA_HDR.size :])
+            elif kind == K_DATAGRAM_SHORT:
+                if len(buf) < SHORT_HDR.size:
+                    return
+                total = SHORT_HDR.size + buf[3] + CRC16.size
+                if len(buf) < total:
+                    return
+                body = bytes(buf[: total - CRC16.size])
+                if CRC16.unpack_from(buf, total - CRC16.size)[0] != zlib.crc32(body) & 0xFFFF:
+                    self._bad(buf)
+                    continue
+                del buf[:total]
+                self._good()
+                self.stats.datagrams_in += 1
+                self._heard(total)
+                await self._deliver(SHORT_MARK + body[SHORT_HDR.size :])
             elif kind == K_ACK:
                 if len(buf) < ACK_HDR.size:
                     return
@@ -761,6 +892,8 @@ class SerialLink:
         rate = (
             (self._rx_turn_bytes - self._rx_turn_first_bytes) / span if span > 0.02 else 0.0
         )
+        if rate > 0 and self._rx_turn_bytes >= TURN_MIN * PACKET:
+            self._heard_rates.append(rate)
         self._rx_turn_bytes = 0
         keys, self._turn_keys = list(self._turn_keys), {}
         for key in keys:
@@ -786,6 +919,7 @@ class SerialLink:
         try:
             async with self._write_lock:  # (answers aren't paced: they're small)
                 await self._write(packet)
+            self._wrote(len(packet))
             self.stats.bytes_out += len(packet)
         except Exception:  # noqa: BLE001 - the transport notices a dead line
             return

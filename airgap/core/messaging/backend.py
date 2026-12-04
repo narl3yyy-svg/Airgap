@@ -28,6 +28,7 @@ from airgap.core.messaging.paths import PathsMixin
 from airgap.core.messaging.ping import PingMixin
 from airgap.core.messaging.punch import PunchMixin
 from airgap.core.messaging.radio import RadioMixin
+from airgap.core.messaging.radio_calls import RadioCallsMixin
 from airgap.core.messaging.store import MAX_STORED_MESSAGES, MessageStore
 from airgap.core.messaging.sync import SyncMixin
 from airgap.core.messaging.tor import TorMixin
@@ -48,6 +49,7 @@ from airgap.core.settings import prune_messages_by_retention
 from airgap.core.trusted import TrustedStore
 from airgap.transports.base import Transport, TransportEvent, TransportPeer
 from airgap.transports.serial import SerialTransport
+from airgap.transports.serial_link import SHORT_MARK
 from airgap.transports.tcp import TCPTransport
 from airgap.utils.logging import get_logger
 from airgap.utils.platform import resolve_serial_port
@@ -126,6 +128,7 @@ class MessagingBackend(
     PunchMixin,
     MediaLaneMixin,
     RadioMixin,
+    RadioCallsMixin,
     LanMixin,
     TorMixin,
     SyncMixin,
@@ -178,6 +181,7 @@ class MessagingBackend(
         self._init_punch()
         self._init_media_lanes()
         self._init_radio()
+        self._init_radio_calls()
         self._init_lan()
         self._init_tor()
         self._init_pairing()
@@ -496,8 +500,8 @@ class MessagingBackend(
                         return
                     if self.has_active_transfer_for(hash_id):
                         return
-                    if self.radio_contact_near(hash_id):
-                        return  # the radio reconnects it (radio.py)
+                    if self.serial_only(hash_id):
+                        return  # serial is on: the radio reconnects it (radio.py)
                     if not self._reach_allowed(hash_id):
                         return
                     trusted = self.trusted.get(hash_id)
@@ -605,6 +609,9 @@ class MessagingBackend(
             spawn(_check())
 
     async def _on_transport_frame(self, peer: TransportPeer, payload: bytes) -> None:
+        if peer.transport == "serial" and payload[:1] == SHORT_MARK:
+            self._handle_radio_media(peer, payload[1:])  # (compact call media)
+            return
         try:
             msg_type, flags, _stream_id, _seq, body = parse_header(payload)
         except Exception:
@@ -701,9 +708,11 @@ class MessagingBackend(
         elif msg_type == MessageType.SYNC:
             await self._handle_sync(hash_id, body)
         elif msg_type == MessageType.CALL_SIGNAL:
-            await self._handle_call_signal(hash_id, body)
+            await self._handle_call_signal(hash_id, body, flags)
         elif msg_type == MessageType.CALL_MEDIA:
             self._handle_call_media(hash_id, body)
+        elif msg_type == MessageType.MEDIA_HELLO:
+            self._handle_media_hello(link, body)
         elif msg_type == MessageType.RENDEZVOUS:
             await self._handle_rendezvous(hash_id, body)
         elif msg_type == MessageType.PUNCH:
@@ -1190,7 +1199,8 @@ class MessagingBackend(
         body = encode_payload(signal)
         if len(body) > 256 * 1024:
             return False
-        packet = self._seal(link, MessageType.CALL_SIGNAL, body)
+        body, flags = self._pack_call_signal(link, body)
+        packet = self._seal(link, MessageType.CALL_SIGNAL, body, flags)
         await self._send_raw(link.transport_peer_id, link.transport, packet)
         return True
 
@@ -1223,12 +1233,14 @@ class MessagingBackend(
         link = self.data_link(peer_hash)
         # (LAN/VPN: media as UDP datagrams, not inside the TCP stream)
         self.ensure_media_lane(peer_hash)
+        if link:
+            self.radio_media_hello(link)  # (on the radio: compact media, if they take it)
         return {
             "iceServers": [{"urls": self.call_relay.urls(), **creds}],
             "iceTransportPolicy": "relay",
-            # Over a serial radio the page makes a low-bitrate voice call
-            # (a radio carries a few KB/s: no video).
-            "narrow": bool(link and link.transport == "serial"),
+            # Over a serial radio the page makes the call the line can carry
+            # ("narrow", with what was measured: radio_calls.call_plan).
+            **self.call_link_plan(peer_hash),
         }
 
     def _send_call_media(
@@ -1240,6 +1252,10 @@ class MessagingBackend(
         node was doing, and added delay and jitter)."""
         link = self.get_link(peer_hash)
         if not link or not link.handshake_complete:
+            return
+        self._media_at[peer_hash] = time.monotonic()
+        if link.transport == "serial":
+            self._send_radio_media(link, src_port, dst_port, payload)
             return
         body = struct.pack(">HH", src_port, dst_port) + payload
         lane = self.media_lane(peer_hash)
@@ -1262,17 +1278,9 @@ class MessagingBackend(
         spawn(self._send_call_media_sealed(link, body))
 
     async def _send_call_media_sealed(self, link: Any, body: bytes) -> None:
-        """No datagram path: inside the session (TCP stream, or the radio)."""
+        """No datagram path: inside the session (the TCP stream)."""
         try:
             packet = self._seal(link, MessageType.CALL_MEDIA, body)
-            if (
-                link.transport == "serial"
-                and self.serial_transport
-                and self.serial_transport.send_datagram(link.transport_peer_id, packet)
-            ):
-                # The radio: one unacknowledged packet, ahead of everything else
-                # (sealed with the session keys; the radio has no encryption).
-                return
             await self._send_raw(link.transport_peer_id, link.transport, packet)
         except (KeyError, OSError, ConnectionError, RuntimeError):
             pass  # media is loss-tolerant; the call recovers or ends
@@ -1327,11 +1335,15 @@ class MessagingBackend(
             body = joined
         if self.call_relay is None or len(body) < 4:
             return
+        self._media_at[hash_id] = time.monotonic()
         src_port, dst_port = struct.unpack(">HH", body[:4])
         self.call_relay.deliver(hash_id, src_port, dst_port, body[4:])
 
-    async def _handle_call_signal(self, hash_id: str, body: bytes) -> None:
-        data = decode_payload(body)
+    async def _handle_call_signal(self, hash_id: str, body: bytes, flags: int = 0) -> None:
+        plain = self._unpack_call_signal(body, flags)
+        if plain is None:
+            return
+        data = decode_payload(plain)
         if not isinstance(data, dict) or self._on_event is None:
             return
         await self._on_event({"kind": "call_signal", "hash_id": hash_id, "signal": data})
@@ -1394,24 +1406,20 @@ class MessagingBackend(
 
     def _radio_reasons(self) -> dict[str, Any]:
         """Who the radio calls, and why the others aren't called: only contacts
-        connect over it; one already on the same Wi-Fi/LAN stays there (that
-        comes first); one never connected even once has no key to be
+        connect over it; one never connected even once has no key to be
         recognised by yet."""
         contacts = [p for p in self.trusted.list_peers() if not p.blocked]
-        on_lan, no_key, callable_ = [], [], 0
+        no_key, callable_ = [], 0
         for peer in contacts:
             link = self.get_link(peer.hash_id)
             name = peer.name or peer.hash_id[:8]
-            if link and link.up and link.transport == "tcp" and self._beats_radio(link):
-                on_lan.append(name)
-            elif not peer.public_key:
+            if not peer.public_key:
                 no_key.append(name)
             elif not (link and link.up and link.transport == "serial"):
                 callable_ += 1
         return {
             "contacts": len(contacts),
             "radio_calls": callable_,  # contacts the beacons name now
-            "radio_on_lan": on_lan[:8],  # connected over the same Wi-Fi/LAN instead
             "radio_no_key": no_key[:8],  # added by ID, never connected yet
         }
 

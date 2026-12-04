@@ -60,6 +60,16 @@ RADIOS = {
     # A LoRa serial bridge at a fast setting: no MAC, collisions, long packets.
     "lora": Radio("lora", air_rate=2700.0, air_overhead=0.025, max_packet=240, gather=0.004,
                   duplex="raw", turnaround=0.008, buffer=1000, loss=0.03, latency=0.004),
+    # A radio that gets 2 KB/s across, both ways together (long-range settings).
+    "slow": Radio("slow", air_rate=2000.0, air_overhead=0.004, max_packet=200, duplex="tdm",
+                  turnaround=0.010, buffer=1024, loss=0.01, latency=0.004),
+    # The same line speed with no radio: a 19,200 baud cable (1.9 KB/s each way).
+    "cable-19k": Radio("cable-19k", baud=19200, air_rate=1e9, air_overhead=0.0, max_packet=64,
+                       duplex="full", turnaround=0.0, buffer=1 << 20, loss=0.0, latency=0.001),
+    # A fast USB serial cable or bridge (460,800 baud: 46 KB/s), enough for video.
+    "cable-fast": Radio("cable-fast", baud=460800, air_rate=1e9, air_overhead=0.0,
+                        max_packet=64, duplex="full", turnaround=0.0, buffer=1 << 20, loss=0.0,
+                        latency=0.001),
     # A noisy full-duplex link (ESP-NOW / Bluetooth bridges at the edge of range).
     "noisy": Radio("noisy", air_rate=20000.0, air_overhead=0.002, max_packet=200,
                    duplex="full", turnaround=0.0, buffer=4096, loss=0.10, latency=0.02),
@@ -218,6 +228,9 @@ class RadioBridge:
                     if r.duplex == "tdm" and (other.sending or now < other.on_air_until
                                               + r.turnaround):
                         continue  # the radio's MAC waits for the other side's slot
+                    if (r.duplex == "tdm" and other.radio_buf
+                            and side.on_air_until > other.on_air_until):
+                        continue  # (slots alternate while both have something to send)
                     payload = bytes(side.radio_buf[: r.max_packet])
                     del side.radio_buf[: r.max_packet]
                     side.sending = payload

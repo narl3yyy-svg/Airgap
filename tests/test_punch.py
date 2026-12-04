@@ -554,17 +554,6 @@ def test_connection_report_has_no_addresses() -> None:
     assert "This device offers: IPv4" in report  # (what we offer too, never the address)
 
 
-async def test_a_dead_wifi_path_is_not_offered_again_at_once(tmp_path: Path) -> None:
-    node = make_node(tmp_path, "alice")
-    peer = "f" * 64
-    node.path_went_dead(peer)
-    assert node._dead_path_until[peer] > 0
-    node.check_paths_now(peer)  # (new addresses from them: still held)
-    assert peer in node._dead_path_until
-    node.check_paths_now()  # our own network changed: try everything again
-    assert not node._dead_path_until
-
-
 @pytest.mark.parametrize("phone_leads", [True, False])
 async def test_a_phone_without_a_public_address_reaches_a_forwarded_home(
     tmp_path: Path, monkeypatch: Any, phone_leads: bool

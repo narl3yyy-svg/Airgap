@@ -150,13 +150,17 @@ telemetry radios, LoRa or ESP32 serial bridges), no network at all.
 - **Which adapter:** *Automatic* (default) uses the adapter plugged in most
   recently and moves to a new one as soon as it's plugged in. Picking one
   saves it; the trash icon next to the list forgets it (back to Automatic).
-- **The radio comes first** when the two phones aren't on the same Wi-Fi/LAN:
-  an internet or Tor session moves to the radio as soon as the contact is in
-  range (without a gap), and back to the shared Wi-Fi as soon as there is one
-  (a network change or the contact appearing on your Wi-Fi triggers it at
-  once). A file that was moving carries on over the new path. When one phone
-  leaves the radio, the other notices within seconds (its radio check gets
-  no answer) and both continue over the internet.
+- **The setting decides, nothing switches by itself (0.19.6).** With
+  *Settings → Serial* on, your contacts are reached over the serial device
+  and nothing else, even when there is Wi-Fi or mobile data; a contact that
+  tries over the network is refused. With it off, Airgap uses Wi-Fi/LAN when
+  you share one and the internet (mobile data) otherwise, and moves to the
+  better of those two by itself. Both devices need the same choice. Turning
+  serial on closes network sessions with your contacts at once; turning it
+  off reconnects over the network, and a file that was moving carries on
+  there. One exception: a contact that has never connected with you has no
+  key the radio could recognise it by, so pairing and that first connection
+  happen over the network; after that only the serial device is used.
 - **PC:** `./run.sh web --serial` finds the USB radio itself (`/dev/ttyUSB*` or `/dev/ttyACM*` on Linux, `COMn` on Windows). To pick one: `./run.sh web --serial --serial-port /dev/ttyACM0` (or `COM3`).
 - Contacts are the **same contacts** as over Wi-Fi, and **only contacts**:
   nobody is discovered over the radio. Phones send private *beacons* that

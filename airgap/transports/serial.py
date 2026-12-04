@@ -171,12 +171,20 @@ class SerialTransport(Transport):
         an earlier point): otherwise it would still take minutes of radio time."""
         return self._link.cancel_bulk(tag) if self._link else 0
 
-    def send_datagram(self, peer_id: str, payload: bytes) -> bool:
+    def send_datagram(
+        self, peer_id: str, payload: bytes, *, short: bool = False, low: bool = False
+    ) -> bool:
         """At once, unacknowledged (call audio). False: too large for one
-        radio packet, or the port is closed."""
+        radio packet, or the port is closed. ``short``: the compact packet
+        (0.19.6 and later on the other side); ``low``: not voice (the call's
+        keep-alives and reports: after the voice)."""
         if not self._link or not self.alive:
             return False
-        return self._link.send_datagram(payload)
+        return self._link.send_datagram(payload, short=short, low=low)
+
+    def line_rate(self) -> float:
+        """Bytes a second the line carries to the other side (measured)."""
+        return self._link.line_rate() if self._link else 0.0
 
     async def broadcast(self, payload: bytes) -> None:
         """Once, unacknowledged (announces: maybe nobody is listening)."""

@@ -152,7 +152,7 @@ on the internet are turned away before anything is read.
 | Feature | Description |
 |---------|-------------|
 | **Dual transports** | TCP/IP networking + USB serial (pyserial on a PC, the USB host API on Android) |
-| **Serial radios** | Only contacts connect (private beacons, nobody is discovered). Chat and call audio go ahead of file data. The radio comes before the internet when you're not on the same Wi-Fi |
+| **Serial radios** | Only contacts connect (private beacons, nobody is discovered). Chat and call audio go ahead of file data. With serial on in Settings, contacts are reached over the serial device only; with it off, over Wi-Fi first and the internet second |
 | **Fast file transfer** | Windowed streaming (1 MiB chunks direct, 256 KiB over UDP, 2–24 KiB over a serial radio, sized by its measured speed), zstd, verified while streaming. Shows speed and time left on every path. Survives dropped connections and app restarts. Several files at once, optional photo shrinking |
 | **Drag, drop and paste** | Drop files anywhere in a chat (or onto a contact), or paste an image with Ctrl+V / ⌘V |
 | **Local web UI** | **HTTPS-only** on localhost (default port **9876**), protected by a private access token |
@@ -265,6 +265,7 @@ See [airgap/RELEASE_NOTES.md](airgap/RELEASE_NOTES.md) (0.18) and [docs/RELEASE_
 - [x] Smoother video calls (UDP lane on Wi-Fi/VPN, 720p VP9), check for updates, Android self-update (0.19.0)
 - [x] Desktop app updates itself (signed, checked twice); tray icon number clears when you open Airgap (0.19.4)
 - [x] Contacts on the same Wi-Fi reconnect in under a second, even at a new address; serial radio connects ~35% faster, reconnects ~2x faster (0.19.5)
+- [x] Calls planned for the serial line's measured speed: voice fits a 2 KB/s radio (half the bytes per packet, 0.4–0.55 s delay), video only from 30 KB/s; the serial setting alone decides between serial and the network, no automatic switching (0.19.6)
 
 **Next**
 

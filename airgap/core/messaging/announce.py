@@ -317,7 +317,10 @@ class AnnounceMixin:
         if trusted and fresh and peer.transport == "tcp" and peer.tcp_host:
             self.request_direct_upgrade(peer.hash_id)  # same Wi-Fi again: leave Tor
             link = self.get_link(peer.hash_id)
-            if newer and not trusted.blocked and not (link and link.handshake_complete):
+            if (
+                newer and not trusted.blocked and not (link and link.handshake_complete)
+                and not self.serial_only(peer.hash_id)
+            ):
                 # A contact just told us, signed, where it is on our own
                 # network (Find by IP over the VPN, Announce on the Wi-Fi):
                 # dial it now, even if we had stopped trying, and even with no
@@ -327,8 +330,6 @@ class AnnounceMixin:
                 if held:  # (it answers now: no 5-minute rest for that address)
                     held.pop((peer.tcp_host, peer.tcp_port or self.config.tcp_port), None)
                 self._kick_connect(peer.hash_id)
-            if link and link.up and link.transport == "serial" and newer:
-                self.check_paths_now(peer.hash_id)  # on our Wi-Fi: it beats the radio
         # Answer (so the sender finds us too) only if we pressed Announce
         # ourselves in the last few minutes: never automatically.
         if peer.transport == "tcp" and not peer.metadata.get("reply") and self.is_discoverable():

@@ -17,10 +17,9 @@ export function serialThroughput(link) {
 }
 
 /** The radios hear each other but no session forms: say why (the radio
- *  only connects contacts, and the same Wi-Fi/LAN comes first). */
+ *  only connects contacts). */
 export function radioQuietReason(serial) {
   const names = (list) => list.join(", ");
-  const onLan = serial.radio_on_lan || [];
   const noKey = serial.radio_no_key || [];
   if (serial.contacts === 0) {
     return "Hearing another radio, but you have no contacts: the radio only connects contacts. "
@@ -29,17 +28,13 @@ export function radioQuietReason(serial) {
   if (serial.radio_calls > 0) {
     return "Hearing the other radio — connecting… (only a device that is one of your contacts connects)";
   }
-  if (onLan.length) {
-    return `Hearing the other radio. Not needed now: ${names(onLan)} ${onLan.length === 1 ? "is" : "are"} `
-      + "connected over your Wi-Fi/LAN, which comes first. The radio takes over by itself when that "
-      + "connection goes (to try it, turn Wi-Fi/Ethernet off on one device).";
-  }
   if (noKey.length) {
     return `Hearing the other radio, but ${names(noKey)} ${noKey.length === 1 ? "hasn't" : "haven't"} `
-      + "connected with you even once yet, so the radio can't recognise them. Connect once "
-      + "(Wi-Fi, VPN or internet), or pair in person, then the radio works.";
+      + "connected with you even once yet, so the radio can't recognise them. Their first "
+      + "connection is over the network (Wi-Fi, VPN or internet), or pair in person; after that "
+      + "only the radio is used.";
   }
-  return "Hearing the other radio — your contacts are connected another way already.";
+  return "Hearing the other radio — your contacts are connected over it already.";
 }
 
 export function renderSerialLink(serial) {

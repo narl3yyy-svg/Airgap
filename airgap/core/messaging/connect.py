@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from airgap.core.messaging.links import PeerLink
-from airgap.core.messaging.radio import RADIO_HEARD_RECENTLY
 from airgap.core.messaging.tor import ONION_VIRTUAL_PORT
 from airgap.core.protocol import compact_hello, pq
 from airgap.core.protocol.crypto import (
@@ -211,6 +210,8 @@ class ConnectMixin:
     def _resolve_transport(
         self: MessagingBackend, hash_id: str, requested: str
     ) -> str:
+        if self.serial_only(hash_id):
+            return "serial"  # serial is on in Settings: this contact, only over it
         if requested == "serial" and self.serial_transport:
             return "serial"  # (contacts aren't discovered over the radio: beacons only)
         discovered = self.discovery.get(hash_id, requested) or self.discovery.get(
@@ -514,6 +515,7 @@ class ConnectMixin:
         self._cancel_reconnect(remote_hash)
         if link.transport == "serial":
             self._radio_waiting.pop(remote_hash, None)  # (a later wait starts afresh)
+            self.radio_media_hello(link)  # (calls: compact media, if they take it)
         if not self.has_active_transfer_for(remote_hash):
             await self.ping_peer(remote_hash)
         await self._resume_paused_transfers_for_peer(remote_hash)
@@ -851,8 +853,8 @@ class ConnectMixin:
     async def _send_upgrade_handshake(
         self: MessagingBackend, hash_id: str, peer_id: str, transport: str = "tcp"
     ) -> KeyExchange | None:
-        """Open a session on a better connection (direct instead of Tor, the
-        radio instead of the internet, the same Wi-Fi instead of the radio)
+        """Open a session on another connection (direct instead of Tor; the
+        radio, with serial on, instead of a session still up on the network)
         while the current session keeps working; it replaces the current link
         only once it's proven."""
         identity = self._identity_for_transport(transport)
@@ -966,6 +968,9 @@ class ConnectMixin:
         if not self._identity_protocol(data):
             await self._reject_connection(peer_id)
             return
+        # (Asked before their key is pinned below: a contact that never
+        # connected has its first connection over the network.)
+        serial_only = self.serial_only(str(data.get("hash_id", "")).strip().lower())
         ident = self._verify_remote_identity(data)
         hello = self._parse_identity_kx(data, ack=False)
         if not ident or not hello:
@@ -1012,20 +1017,11 @@ class ConnectMixin:
             log.info("Kept the direct path to %s (refused a Tor session)", remote_hash[:8])
             await self._reject_connection(peer_id)
             return
-        if (
-            self.tcp_transport and self.tcp_transport.has_peer(peer_id)
-            and self._radio_holds(remote_hash, RADIO_HEARD_RECENTLY)
-            and not self._tcp_peer_on_lan(peer_id)
-        ):
-            # The radio comes first unless we share a Wi-Fi/LAN: an internet
-            # session doesn't take over a working radio session.
-            log.info("Kept the radio session with %s (refused an internet session)",
-                     remote_hash[:8])
+        if self._infer_transport(peer_id) != "serial" and serial_only:
+            # Serial is on in Settings: this contact is reached over the
+            # serial device and nothing else.
+            log.info("Serial is on — refused a network session from %s", remote_hash[:8])
             await self._reject_connection(peer_id)
-            # They dialed the internet, so their radio session is gone (radio
-            # off, unplugged, out of range): if ours doesn't answer either,
-            # move to the internet now instead of when they next retry.
-            self.check_radio_session(remote_hash)
             return
         expected = self.tcp_transport.expected_peer(peer_id) if self.tcp_transport else None
         if expected and expected != remote_hash:

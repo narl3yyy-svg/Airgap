@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import struct
 import time
 from collections.abc import AsyncIterator
 from typing import Any
@@ -221,45 +222,56 @@ async def test_a_lost_handshake_answer_leaves_nobody_claiming_a_session(
 
 
 @pytest.mark.slow
-async def test_the_radio_takes_over_from_an_internet_session(
-    radios: tuple[MessagingBackend, MessagingBackend], monkeypatch: Any
+async def test_a_first_connection_over_the_network_moves_to_the_radio(
+    radios: tuple[MessagingBackend, MessagingBackend],
 ) -> None:
+    """Serial is on. A contact added by ID never connected: the radio can't
+    recognise it yet, so its first connection is over the network. Once the
+    key is known the session moves to the radio and stays there."""
     a, b = radios
-    _befriend(a, b)
-    _befriend(b, a)
-    for node in radios:  # (loopback stands in for the internet here)
-        monkeypatch.setattr(node, "_tcp_peer_on_lan", lambda peer_id: False)
+    ah, bh = a.identities["tcp"].hash_id, b.identities["tcp"].hash_id
+    a.trusted.add(TrustedPeer(hash_id=bh, name="bob"))
+    b.trusted.add(TrustedPeer(hash_id=ah, name="alice"))
+    assert not a.serial_only(bh) and a.serial_only()
     assert b.tcp_transport is not None
-    bh = b.identities["tcp"].hash_id
     assert await a.connect_to_peer(bh, host="127.0.0.1", port=b.tcp_transport.port)
     assert await wait_for(lambda: (l1 := a.get_link(bh)) is not None and l1.up
                           and l1.transport == "tcp", timeout=15)
-    assert await a.send_radio_beacon()  # internet isn't the radio: still wanted
+    assert a.serial_only(bh) and b.serial_only(ah)  # (their keys are known now)
+    assert await a.send_radio_beacon()
     assert await wait_for(lambda: _on_radio(a, b) and _on_radio(b, a), timeout=60)
-    await a.send_message(bh, "radio first")
+    await a.send_message(bh, "radio only")
     assert await wait_for(
-        lambda: any(m["text"] == "radio first" for m in b.get_messages()), timeout=30)
+        lambda: any(m["text"] == "radio only" for m in b.get_messages()), timeout=30)
 
 
 @pytest.mark.slow
-async def test_the_same_wifi_takes_over_from_the_radio(
-    radios: tuple[MessagingBackend, MessagingBackend], monkeypatch: Any
+async def test_the_same_wifi_never_takes_over_from_the_radio(
+    radios: tuple[MessagingBackend, MessagingBackend],
 ) -> None:
+    """Serial is on: the session stays on the serial device even when both
+    are on the same Wi-Fi, and a contact dialing over the network is refused."""
     a, b = radios
     _befriend(a, b)
     _befriend(b, a)
     assert await a.send_radio_beacon()
     assert await wait_for(lambda: _on_radio(a, b) and _on_radio(b, a), timeout=60)
-    low, high = sorted(radios, key=lambda n: n.identities["tcp"].hash_id)
-    assert high.tcp_transport is not None
-    hh = high.identities["tcp"].hash_id
-    low.trusted.update(hh, tcp_host="127.0.0.1", tcp_port=high.tcp_transport.port)
-    await low.maintain_paths()
-    assert await wait_for(lambda: (link := low.get_link(hh)) is not None and link.up
-                          and link.transport == "tcp", timeout=30)
-    lh = low.identities["tcp"].hash_id
-    assert await wait_for(lambda: (link := high.get_link(lh)) is not None and link.up
-                          and link.transport == "tcp", timeout=30)
+    ah, bh = a.identities["tcp"].hash_id, b.identities["tcp"].hash_id
+    for x, y, yh in ((a, b, bh), (b, a, ah)):
+        assert y.tcp_transport is not None
+        x.trusted.update(yh, tcp_host="127.0.0.1", tcp_port=y.tcp_transport.port)
+    for node in radios:
+        await node.addresses_changed()
+        await node.maintain_paths()
+        assert node._lan_wanted() == []  # (no network beacon names a contact)
+    assert await a.connect_to_peer(bh, host="127.0.0.1", port=b.tcp_transport.port)
+    # A device that has serial off (or an older version) dials over the network:
+    assert a.tcp_transport is not None and b.tcp_transport is not None
+    peer_id = await a.tcp_transport.connect("127.0.0.1", b.tcp_transport.port)
+    assert await a._send_upgrade_handshake(bh, peer_id) is not None
+    await asyncio.sleep(4)
+    assert _on_radio(a, b) and _on_radio(b, a)
+    assert not any(link.transport == "tcp" for n in radios for link in n._links.values())
 
 
 @pytest.mark.slow
@@ -301,7 +313,8 @@ async def test_call_audio_goes_as_radio_datagrams(
     monkeypatch.setattr(b.call_relay, "deliver",
                         lambda h, src, dst, data: heard.append((h, src, dst, data)))
     assert a.serial_transport is not None
-    before = a.serial_transport.link_stats()["datagrams_out"]
+    await asyncio.sleep(1.0)  # (the line quiet again after connecting)
+    before = a.serial_transport.link_stats()
     voices = [os.urandom(90) for _ in range(6)]
     for voice in voices:
         a._send_call_media(b.identities["tcp"].hash_id, 49152, 49153, voice)
@@ -309,7 +322,12 @@ async def test_call_audio_goes_as_radio_datagrams(
     assert await wait_for(lambda: len(heard) >= 3, timeout=10)
     ah = a.identities["tcp"].hash_id
     assert all(h == (ah, 49152, 49153, h[3]) and h[3] in voices for h in heard)
-    assert a.serial_transport.link_stats()["datagrams_out"] == before + len(voices)  # (one each)
+    # One radio packet each, never resent (what the line can't carry in time
+    # is dropped: a call must not fall behind).
+    after = a.serial_transport.link_stats()
+    sent = after["datagrams_out"] - before["datagrams_out"]
+    assert sent + after["datagrams_dropped"] - before["datagrams_dropped"] == len(voices)
+    assert sent >= len(heard) >= 3
     config = await a.call_ice_config(b.identities["tcp"].hash_id)
     assert config is not None and config["narrow"] is True
 
@@ -418,11 +436,9 @@ async def test_cancelling_a_radio_transfer_frees_the_link(
     assert time.monotonic() - sent_at < 10
 
 
-def test_settings_say_why_the_radio_stays_quiet(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+def test_settings_say_why_the_radio_stays_quiet(tmp_path) -> None:  # type: ignore[no-untyped-def]
     """Two radios that hear each other but never connect: Settings → Serial
-    says why (no contacts / never connected once / already on the LAN)."""
-    from types import SimpleNamespace
-
+    says why (no contacts / never connected once)."""
     from airgap.core.trusted import TrustedPeer
     from tests.test_e2e_nodes import make_node
 
@@ -436,12 +452,7 @@ def test_settings_say_why_the_radio_stays_quiet(tmp_path, monkeypatch) -> None: 
     cat = make_node(tmp_path, "cat").identity_store.load_or_create("Cat", "tcp")
     a.trusted.add(TrustedPeer(hash_id=cat.hash_id, name="Cat", public_key=cat.public_bytes().hex()))
     assert a._radio_reasons()["radio_calls"] == 1
-    # Connected over the same Wi-Fi/LAN: that comes first, the radio waits.
-    lan = SimpleNamespace(up=True, transport="tcp", transport_peer_id="p1")
-    monkeypatch.setattr(a, "get_link", lambda h: lan if h == cat.hash_id else None)
-    monkeypatch.setattr(a, "_tcp_peer_on_lan", lambda pid: True)
-    reasons = a._radio_reasons()
-    assert reasons["radio_on_lan"] == ["Cat"] and reasons["radio_calls"] == 0
+    assert "radio_on_lan" not in a._radio_reasons()  # (nothing comes before the radio now)
 
 
 # ── The compact handshake on the radio ──
@@ -503,3 +514,123 @@ async def test_an_older_version_without_the_compact_handshake_still_connects(
     assert await a.send_radio_beacon()
     assert await wait_for(lambda: _on_radio(a, b) and _on_radio(b, a), timeout=60)
     assert sent == []  # JSON both ways
+
+
+# ── A call over the radio (the packets themselves: test_radio_calls.py) ──
+
+
+def _rtp(seq: int, ts: int, payload: bytes) -> bytes:
+    return bytes([0x80, 111]) + struct.pack(">HI", seq, ts) + b"SSRC" + payload
+
+
+async def _connected(a: MessagingBackend, b: MessagingBackend) -> tuple[str, str]:
+    _befriend(a, b)
+    _befriend(b, a)
+    await a.send_radio_beacon()
+    assert await wait_for(lambda: _on_radio(a, b) and _on_radio(b, a), timeout=60)
+    return a.identities["tcp"].hash_id, b.identities["tcp"].hash_id
+
+
+def _compact(x: MessagingBackend, peer: str) -> bool:
+    link = x.get_link(peer)
+    return bool(link and x.compact_media(link))
+
+
+@pytest.mark.slow
+async def test_voice_crosses_the_radio_in_compact_packets(
+    radios: tuple[MessagingBackend, MessagingBackend], monkeypatch: Any
+) -> None:
+    a, b = radios
+    ah, bh = await _connected(a, b)
+    # Each tells the other it takes compact media, by itself, once connected.
+    assert await wait_for(lambda: _compact(a, bh) and _compact(b, ah), timeout=30)
+    heard: list[tuple[str, int, int, bytes]] = []
+    assert b.call_relay is not None and a.serial_transport is not None
+    monkeypatch.setattr(b.call_relay, "deliver",
+                        lambda h, src, dst, data: heard.append((h, src, dst, data)))
+    await asyncio.sleep(1.0)  # (the line quiet again)
+    before = a.serial_transport.link_stats()
+    voices = [_rtp(500 + i, 960 * 3 * i, os.urandom(55)) for i in range(30)]
+    for voice in voices:
+        a._send_call_media(bh, 49152, 49153, voice)
+        await asyncio.sleep(0.06)
+    assert await wait_for(lambda: len(heard) >= 24, timeout=10)  # (3 % are lost on the air)
+    assert all(h[:3] == (ah, 49152, 49153) and h[3] in voices for h in heard)
+    after = a.serial_transport.link_stats()
+    assert after["datagrams_out"] - before["datagrams_out"] == len(voices)
+    # 67 bytes of voice packet (12 of them the header) in ~76 on the line;
+    # sealed the old way it was 123.
+    per_packet = (after["bytes_out"] - before["bytes_out"]) / len(voices)
+    assert per_packet < 84, per_packet
+    assert a.call_active(bh) and b.call_active(ah)
+    config = await a.call_ice_config(bh)
+    assert config is not None and config["narrow"] is True
+    assert config["radio"]["voice"] is not None and config["radio"]["video"] is None
+    assert a.call_link_plan(bh) == {"narrow": True, "radio": config["radio"]}
+    assert a.call_link_plan("0" * 32) == {"narrow": False}
+    # The browsers' key exchange (too big for a radio packet) goes like a
+    # message, and its copies (a browser resends after 1, 2, 4… s) don't.
+    heard.clear()
+    hello = b"\x16\xfe\xfd" + os.urandom(1197)
+    for _ in range(3):
+        a._send_call_media(bh, 49152, 49153, hello)
+    assert await wait_for(lambda: len(heard) >= 1, timeout=30)
+    await asyncio.sleep(3.0)
+    assert [h[3] for h in heard if h[3] not in voices] == [hello]  # (a late voice packet aside)
+
+
+@pytest.mark.slow
+async def test_a_contact_on_an_older_version_gets_the_old_packets(
+    radios: tuple[MessagingBackend, MessagingBackend], monkeypatch: Any
+) -> None:
+    a, b = radios
+    monkeypatch.setattr(b, "_handle_media_hello", lambda _link, _body: None)  # (0.19.5: ignored)
+    monkeypatch.setattr(b, "radio_media_hello", lambda _link: None)
+    ah, bh = await _connected(a, b)
+    await asyncio.sleep(2.0)
+    assert not _compact(a, bh) and not _compact(b, ah)
+    heard: list[bytes] = []
+    signals: list[dict[str, Any]] = []
+    assert b.call_relay is not None
+
+    async def on_event(event: dict[str, Any]) -> None:
+        if event.get("kind") == "call_signal":
+            signals.append(event["signal"])
+
+    b._on_event = on_event
+    monkeypatch.setattr(b.call_relay, "deliver", lambda _h, _s, _d, data: heard.append(data))
+    voices = [_rtp(i, 960 * 3 * i, os.urandom(55)) for i in range(12)]
+    for voice in voices:
+        a._send_call_media(bh, 49152, 49153, voice)
+        await asyncio.sleep(0.06)
+    assert await wait_for(lambda: len(heard) >= 8, timeout=10)
+    assert all(h in voices for h in heard)
+    offer = {"type": "offer", "call_id": "c1", "sdp": "v=0\r\n" + "a=candidate:1 1 udp\r\n" * 60}
+    assert await a.send_call_signal(bh, offer)
+    assert await wait_for(lambda: signals == [offer], timeout=30)
+
+
+@pytest.mark.slow
+async def test_call_setup_is_compressed_for_a_contact_that_reads_it(
+    radios: tuple[MessagingBackend, MessagingBackend],
+) -> None:
+    a, b = radios
+    ah, bh = await _connected(a, b)
+    assert await wait_for(lambda: _compact(a, bh) and _compact(b, ah), timeout=30)
+    signals: list[dict[str, Any]] = []
+
+    async def on_event(event: dict[str, Any]) -> None:
+        if event.get("kind") == "call_signal":
+            signals.append(event["signal"])
+
+    b._on_event = on_event
+    assert a.serial_transport is not None
+    await asyncio.sleep(1.0)
+    before = a.serial_transport.link_stats()["bytes_out"]
+    offer = {"type": "offer", "call_id": "c1",
+             "sdp": "v=0\r\n" + "".join(f"a=rtpmap:{i} opus/48000/2\r\n" for i in range(60))}
+    assert await a.send_call_signal(bh, offer)
+    assert await a.send_call_signal(bh, {"type": "hangup", "call_id": "c1"})  # (short: as it is)
+    assert await wait_for(lambda: len(signals) == 2, timeout=30)
+    assert signals == [offer, {"type": "hangup", "call_id": "c1"}]
+    assert a.serial_transport.link_stats()["bytes_out"] - before < 900  # (the offer is 1.5 KB)

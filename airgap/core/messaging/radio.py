@@ -1,16 +1,17 @@
 """Contacts over a serial radio: private beacons, and the session on the air.
 
 Nobody is discovered over the radio. A device only sends *beacons* that name,
-privately, the contacts it has no session with on the radio or a shared
-Wi-Fi/LAN (see :mod:`airgap.core.protocol.beacon`): strangers in range learn
-nothing, and an untrusted device can't start anything. A contact that finds
+privately, the contacts it has no session with on the radio (see
+:mod:`airgap.core.protocol.beacon`): strangers in range learn nothing, and
+an untrusted device can't start anything. A contact that finds
 itself named answers with a beacon of its own and the two connect with the
 normal signed, quantum-safe handshake over the radio:
 
-- the radio comes first unless the two share a Wi-Fi/LAN: a session over the
-  internet (or the Tor doorbell) is replaced by one on the radio, opened
-  alongside it so nothing is lost meanwhile; the same Wi-Fi/LAN takes over
-  from the radio again (``maintain_paths``);
+- the serial setting decides the path, nothing switches by itself: with
+  serial on (Settings → Serial), contacts are reached over the serial device
+  and nothing else (``serial_only``), whatever Wi-Fi or mobile data there is;
+  with it off, over Wi-Fi/LAN first and the internet second (``paths.py``).
+  A session that was up on the network when serial was turned on is closed;
 - the lower identity hash dials at once; the other one dials too if nothing
   happened after ``RADIO_DIAL_GRACE`` (so a lost handshake never leaves the
   pair stuck);
@@ -26,7 +27,6 @@ normal signed, quantum-safe handshake over the radio:
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import random
 import time
 from collections import OrderedDict
@@ -54,10 +54,6 @@ RADIO_REPLY_EVERY = 5.0  # answer beacons at most this often
 RADIO_NEAR_FOR = 120.0  # a contact counts as in range this long after its last beacon
 RADIO_DIAL_GRACE = 45.0  # the higher hash dials too when the lower one hasn't by then
 RADIO_ALIVE_WINDOW = 32.0  # any packet from the radio this recently: the line is alive
-# A contact dialing us over the internet has no radio session on their side
-# (it would keep that one): ours only wins while the radio is busy right now.
-RADIO_HEARD_RECENTLY = 12.0
-RADIO_CHECK_WAIT = 5.0  # a ping over a working radio is answered well within this
 # A beacon can wait on the radio behind a handshake (one message at a time,
 # slow line): one naming us this soon after our session came up may predate it.
 RADIO_SESSION_SETTLE = 120.0
@@ -80,7 +76,6 @@ class RadioMixin:
         self._radio_heard: dict[str, float] = {}  # hash -> last beacon naming us
         self._radio_waiting: dict[str, float] = {}  # hash -> heard while we had no session
         self._radio_dialing: set[str] = set()
-        self._radio_checking: set[str] = set()
         self._radio_seen: OrderedDict[bytes, None] = OrderedDict()  # beacon heads (replays)
         # hash -> newest beacon time naming us (kept, unlike _radio_seen: junk
         # beacons can't push it out, so an old beacon replayed later is ignored)
@@ -94,6 +89,31 @@ class RadioMixin:
         self._beacon_caps: dict[str, tuple[bool, bool]] = {}
 
     # ── State ──
+
+    def serial_only(self: MessagingBackend, hash_id: str | None = None) -> bool:
+        """Serial is on in Settings: contacts are reached over the serial
+        device and nothing else, even with Wi-Fi or mobile data there. With a
+        ``hash_id``: that goes for this contact (one that never connected even
+        once has no key the radio could recognise it by: its first connection
+        is over the network; so is pairing with someone new)."""
+        if not self.config.enable_serial:
+            return False
+        if hash_id is None:
+            return True
+        peer = self.trusted.get(hash_id)
+        return bool(peer and not peer.blocked and peer.public_key)
+
+    async def close_network_sessions(self: MessagingBackend) -> None:
+        """Serial was just turned on: sessions with contacts over Wi-Fi or the
+        internet end now (the radio connects them again)."""
+        for hash_id, link in list(self._links.items()):
+            if link.transport != "tcp" or not self.serial_only(hash_id):
+                continue
+            log.info("Serial is on — closing the network session with %s", hash_id[:8])
+            name, was_up = link.peer_name, link.up
+            await self._teardown_link(hash_id)
+            if was_up and self._on_link_down:
+                await self._on_link_down(hash_id, name)
 
     def _radio_key(self: MessagingBackend, hash_id: str) -> bytes | None:
         peer = self.trusted.get(hash_id)
@@ -177,38 +197,9 @@ class RadioMixin:
         link = self.get_link(hash_id)
         return bool(link and link.handshake_complete and link.transport == "serial")
 
-    def _radio_holds(
-        self: MessagingBackend, hash_id: str, window: float = RADIO_ALIVE_WINDOW
-    ) -> bool:
-        """A working radio session with this contact: something it encrypted
-        arrived within ``window`` (any packet on the radio could be anyone's)."""
-        link = self.get_link(hash_id)
-        return bool(
-            link and link.up and link.transport == "serial" and self.radio_alive(window)
-            and time.monotonic() - link.last_seen < window
-        )
-
-    def _tcp_peer_on_lan(self: MessagingBackend, peer_id: str) -> bool:
-        """A TCP/UDP connection to an address on our own Wi-Fi/LAN or VPN."""
-        from airgap.utils.network import same_network
-
-        transport = self.tcp_transport
-        if transport is None or transport.is_tor(peer_id):
-            return False
-        for peer in transport.peers():
-            if peer.peer_id == peer_id:
-                host = peer.address.rsplit(":", 1)[0].strip("[]")
-                return bool(host) and same_network(host)
-        return False
-
     def _beats_radio(self: MessagingBackend, link: PeerLink | None) -> bool:
-        """This session is the radio already, or the same Wi-Fi/LAN (which
-        comes before the radio); anything else, the radio replaces."""
-        if not link or not link.up:
-            return False
-        return link.transport == "serial" or (
-            link.transport == "tcp" and self._tcp_peer_on_lan(link.transport_peer_id)
-        )
+        """This session is on the radio already (anything else, it replaces)."""
+        return bool(link and link.up and link.transport == "serial")
 
     def _radio_handshake_pending(self: MessagingBackend) -> bool:
         return any(
@@ -218,7 +209,7 @@ class RadioMixin:
         )
 
     def _radio_wanted(self: MessagingBackend) -> list[str]:
-        """Contacts we'd rather reach over the radio than how we reach them now."""
+        """Contacts with no session on the radio (the beacons name them)."""
         out = []
         for peer in self.trusted.list_peers():
             if peer.blocked:
@@ -331,14 +322,6 @@ class RadioMixin:
                 # They name us only while they have no radio session: theirs is gone.
                 log.info("Radio session with %s lost on their side — reconnecting", hash_id[:8])
                 await self._drop_radio_session(hash_id)
-            elif (
-                link and link.up and self._beats_radio(link)
-                and heard.timestamp > link.established_wall
-            ):
-                # They name us only while they have no session with us on the
-                # radio or a shared Wi-Fi: our Wi-Fi session is stale on their
-                # side (they switched Wi-Fi off, restarted). Check it now.
-                self._verify_or_radio(hash_id)
             self._radio_waiting.setdefault(hash_id, now)
             self._maybe_dial_radio(hash_id)
         if not heard.reply and now - self._radio_replied_at >= RADIO_REPLY_EVERY:
@@ -347,70 +330,6 @@ class RadioMixin:
                 await self.send_radio_beacon(reply=True)
             except (OSError, ConnectionError, RuntimeError) as exc:
                 log.debug("Radio beacon answer not sent: %s", exc)
-
-    def _verify_or_radio(self: MessagingBackend, hash_id: str) -> None:
-        """Ping our (Wi-Fi) session with a contact whose beacon says it has
-        none; no answer in RADIO_CHECK_WAIT: drop it and dial over the radio
-        at once (whoever's turn it would be: they're waiting)."""
-        if hash_id in self._radio_checking:
-            return
-        self._radio_checking.add(hash_id)
-
-        async def check() -> None:
-            try:
-                link = self.get_link(hash_id)
-                if not link:
-                    return
-                asked = time.monotonic()
-                with contextlib.suppress(KeyError, OSError, ConnectionError, RuntimeError):
-                    await self.ping_peer(hash_id)
-                while time.monotonic() - asked < RADIO_CHECK_WAIT:
-                    await asyncio.sleep(0.2)
-                    if self.get_link(hash_id) is not link or link.last_seen > asked:
-                        return  # answered (or replaced): it works
-                log.info("Session with %s doesn't answer and they call on the radio — "
-                         "moving to the radio", hash_id[:8])
-                self.path_went_dead(hash_id)
-                try:
-                    await self._teardown_link(hash_id)
-                finally:
-                    self._radio_waiting[hash_id] = time.monotonic() - RADIO_DIAL_GRACE
-                    self._maybe_dial_radio(hash_id)
-            finally:
-                self._radio_checking.discard(hash_id)
-
-        spawn(check())
-
-    def check_radio_session(self: MessagingBackend, hash_id: str) -> None:
-        """Ping the radio session; no answer in RADIO_CHECK_WAIT: drop it and
-        connect over the other paths at once."""
-        if hash_id in self._radio_checking:
-            return
-        self._radio_checking.add(hash_id)
-        spawn(self._check_radio_session(hash_id))
-
-    async def _check_radio_session(self: MessagingBackend, hash_id: str) -> None:
-        try:
-            link = self.get_link(hash_id)
-            if not link or link.transport != "serial":
-                return
-            asked = time.monotonic()
-            with contextlib.suppress(KeyError, OSError, ConnectionError, RuntimeError):
-                await self.ping_peer(hash_id)
-            while time.monotonic() - asked < RADIO_CHECK_WAIT:
-                await asyncio.sleep(0.2)
-                current = self.get_link(hash_id)
-                if current is not link:
-                    return  # replaced meanwhile
-                if link.last_seen > asked:
-                    return  # it answered: the radio session works
-            log.info("Radio session with %s doesn't answer — moving to the internet", hash_id[:8])
-            await self._drop_radio_session(hash_id)
-            await self.connect_to_peer(hash_id, transport="tcp")
-        except (OSError, ConnectionError, RuntimeError, KeyError, TimeoutError) as exc:
-            log.debug("Radio check for %s failed: %s", hash_id[:8], exc)
-        finally:
-            self._radio_checking.discard(hash_id)
 
     async def _drop_radio_session(self: MessagingBackend, hash_id: str) -> None:
         link = self.get_link(hash_id)
@@ -432,7 +351,7 @@ class RadioMixin:
             self._radio_waiting.pop(hash_id, None)
             log.debug("Radio dial to %s: not needed (%s)", hash_id[:8],
                       link.transport if link else "")
-            return  # on the radio already, or on the same Wi-Fi/LAN
+            return  # on the radio already
         waiting = time.monotonic() - self._radio_waiting.get(hash_id, time.monotonic())
         if self._me_hash() > hash_id and waiting < RADIO_DIAL_GRACE:
             if not quiet:
@@ -450,14 +369,15 @@ class RadioMixin:
             peers = self.serial_transport.peers() if self.serial_transport else []
             log.info("Contact %s in radio range — connecting over serial", hash_id[:8])
             # The dial runs in the background (it may wait on this contact's
-            # connect lock, held by a Wi-Fi path switch or a reconnect, or on
+            # connect lock, held by a reconnect, or on
             # a handshake answer a path switch made moot); this loop ends it
             # as soon as there's a session, whatever the dial is still doing.
             work: asyncio.Future[Any]
             upgrading = bool(link and link.up and peers)
             if upgrading:
-                # Connected over the internet or Tor: open the radio session
-                # alongside; it replaces the current one once it's proven.
+                # Still connected over the network (paired just now, a first
+                # connection): open the radio session alongside; it replaces
+                # that one once it's proven.
                 work = asyncio.ensure_future(
                     self._send_upgrade_handshake(hash_id, peers[0].peer_id, "serial")
                 )
@@ -472,14 +392,12 @@ class RadioMixin:
                 if self._radio_session(hash_id) or (
                     link and link.handshake_complete and (
                         self._beats_radio(link)
-                        # A session made after we dialed: ours, even if it
-                        # moved on to another path between two checks (and
-                        # isn't confirmed there yet).
+                        # A session made after we dialed: ours (even if it
+                        # isn't confirmed yet).
                         or link.established >= started
                     )
                 ):
-                    # (A dial still "in progress" would block the next one:
-                    # after the Wi-Fi went, the radio waited out the timeout.)
+                    # (A dial still "in progress" would block the next one.)
                     self._radio_waiting.pop(hash_id, None)
                     return
                 if work.done() and (
@@ -489,8 +407,7 @@ class RadioMixin:
                     return  # the dial failed (logged by _quiet)
                 if work.done() and link is None:
                     # Nothing under way any more: the session it made came and
-                    # went between two checks (moved to the Wi-Fi, then
-                    # dropped). Waiting on would block every radio dial to
+                    # went between two checks. Waiting on would block every radio dial to
                     # this contact for the whole handshake timeout.
                     return
                 await asyncio.sleep(0.2)

@@ -26,7 +26,6 @@ log = get_logger(__name__)
 
 UPGRADE_EVERY = 45.0  # try a direct path this often while only Tor connects us
 UPGRADE_EVERY_BUSY = 15.0  # …and this often while something waits for it
-DEAD_PATH_HOLD = 30.0  # a Wi-Fi/LAN session that just stopped answering isn't retried sooner
 DIRECT_TIMEOUT = 3.0
 
 
@@ -35,7 +34,6 @@ class PathsMixin:
 
     def _init_paths(self: MessagingBackend) -> None:
         self._upgrade_attempts: dict[str, float] = {}
-        self._dead_path_until: dict[str, float] = {}  # (until our own network changes)
         self._upgrades: dict[str, tuple[str, Any, float]] = {}  # hash -> (tcp peer_id, kx, started)
 
     def _me_hash(self: MessagingBackend) -> str:
@@ -71,7 +69,7 @@ class PathsMixin:
         if not data.get("h"):
             await self.send_rendezvous(hash_id)  # they don't have ours yet (once: ours says "h")
         if hash_id not in self._upgrade_attempts and (
-            link.transport == "serial" or self._link_on_tor(link)
+            self._link_on_tor(link) or self._link_over_internet(link)
         ):
             self.check_paths_now(hash_id)  # their new addresses: a better path now?
 
@@ -92,13 +90,23 @@ class PathsMixin:
                 out.append((host, port or self.config.tcp_port))
         return out[: 2 + MAX_ALT_HOSTS]
 
-    def path_went_dead(self: MessagingBackend, hash_id: str) -> None:
-        """The direct session stopped answering (their Wi-Fi went off): don't
-        offer it again for a while, unless our own network changes."""
-        self._dead_path_until[hash_id] = time.monotonic() + DEAD_PATH_HOLD
+    def _link_over_internet(self: MessagingBackend, link: Any) -> bool:
+        """A direct session that isn't to an address on a Wi-Fi/LAN or VPN of
+        ours (mobile data, through the NATs)."""
+        from airgap.utils.network import same_network
+
+        transport = self.tcp_transport
+        if transport is None or link.transport != "tcp" or self._link_on_tor(link):
+            return False
+        for peer in transport.peers():
+            if peer.peer_id == link.transport_peer_id:
+                host = peer.address.rsplit(":", 1)[0].strip("[]")
+                return not (host and same_network(host))
+        return False
 
     async def maintain_paths(self: MessagingBackend) -> None:
-        """Periodically: a session that only Tor carries → try the direct path."""
+        """Periodically: a session that only Tor carries → try the direct
+        path; one over the internet → the Wi-Fi/LAN, once we share one."""
         now = time.monotonic()
         for hash_id, (peer_id, _kx, started) in list(self._upgrades.items()):
             on_radio = bool(self.serial_transport and self.serial_transport.has_peer(peer_id))
@@ -107,22 +115,24 @@ class PathsMixin:
                 if not on_radio and self.tcp_transport and not self.get_link_by_peer_id(peer_id):
                     await self.tcp_transport.disconnect(peer_id)
         for hash_id, link in list(self._links.items()):
-            # Tor only rings the doorbell: go direct. On the radio: move to
-            # the same Wi-Fi/LAN when we share one (never to the internet).
-            on_radio = link.transport == "serial"
-            if not link.up or not (on_radio or self._link_on_tor(link)):
+            # Tor only rings the doorbell: go direct. Over the internet
+            # (mobile data): the same Wi-Fi/LAN is better, when we share one.
+            # (A session on the serial device stays there: the serial setting
+            # decides, not this.)
+            far = self._link_over_internet(link)
+            if not link.up or not (far or self._link_on_tor(link)) or self.serial_only(hash_id):
                 continue
+            if far and self.call_active(hash_id):
+                continue  # (not in the middle of a call: it moves afterwards)
             # One side drives upgrades so both don't race each other.
             if self._me_hash() > hash_id or hash_id in self._upgrades:
                 continue
-            if now < self._dead_path_until.get(hash_id, 0.0):
-                continue  # (it just failed us: the radio carries on meanwhile)
             busy = self.has_active_transfer_for(hash_id) or self._has_waiting(hash_id)
             every = UPGRADE_EVERY_BUSY if busy else UPGRADE_EVERY
             if now - self._upgrade_attempts.get(hash_id, 0.0) < every:
                 continue
             self._upgrade_attempts[hash_id] = now
-            spawn(self._try_direct_upgrade(hash_id, lan_only=on_radio))
+            spawn(self._try_direct_upgrade(hash_id, lan_only=far))
 
     def check_paths_now(self: MessagingBackend, hash_id: str | None = None) -> None:
         """Where we or a contact are just changed (new network, they showed up
@@ -130,7 +140,6 @@ class PathsMixin:
         instead of at the next periodic check (up to 45 s later)."""
         if hash_id is None:
             self._upgrade_attempts.clear()
-            self._dead_path_until.clear()
         else:
             self._upgrade_attempts.pop(hash_id, None)
         if not self._running:
@@ -149,7 +158,7 @@ class PathsMixin:
         link = self.get_link(hash_id)
         if not link or not link.handshake_complete or not self.tcp_transport:
             return
-        if not self._link_on_tor(link):
+        if not self._link_on_tor(link) or self.serial_only(hash_id):
             return
         if self._me_hash() > hash_id and punch:
             # The other side leads hole punching: ask it to start a round now.
@@ -170,7 +179,7 @@ class PathsMixin:
     ) -> None:
         """Dial the contact's LAN/VPN addresses, else punch through the NATs
         (``lan_only``: only addresses on a network we're on ourselves)."""
-        if not self.tcp_transport:
+        if not self.tcp_transport or self.serial_only(hash_id):
             return
         candidates = self._direct_candidates(hash_id)
         if lan_only:

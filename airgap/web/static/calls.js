@@ -6,9 +6,13 @@
  * goes through this phone's own local media forwarder (127.0.0.1), which carries
  * it inside the same encrypted session — no third-party signalling, STUN/TURN or relay servers.
  *
- * Over a serial radio (a few KB/s) a call is voice only, at a low bitrate
- * (Opus ~8 kbit/s, 60 ms packets, silence not sent), and each voice packet
- * goes as one unacknowledged radio packet ahead of everything else.
+ * Over a serial radio the node measures what the line carries and the call
+ * is made for it (call_tuning.js, "Calls over a serial radio"): voice only
+ * unless the line is fast enough for video, the slower the line the lower
+ * the bitrate and the longer the packets, and no call at all on a line too
+ * slow for one. Each voice packet goes as one unacknowledged radio packet
+ * ahead of everything else. A call that moves onto the radio (or off it)
+ * while it runs is changed over the same way.
  */
 import * as tuning from "./call_tuning.js";
 
@@ -25,7 +29,7 @@ import * as tuning from "./call_tuning.js";
   // instead of showing "Connecting…" for good.
   const CONNECT_TIMEOUT_MS = 45000;
   const RADIO_CONNECT_TIMEOUT_MS = 90000;  // call setup over a radio is slow
-  const RADIO_AUDIO_BITRATE = 8000;  // bit/s
+  const LINK_CHECK_MS = 4000;  // a call asks this often whether its session moved to the radio
   const SCREEN_BITRATE = 2_000_000;  // bit/s: a shared screen (sharp at 1080p, 15 fps)
 
   const call = {
@@ -51,7 +55,9 @@ import * as tuning from "./call_tuning.js";
     restarting: false,
     facing: "user",      // camera in use: "user" (front) | "environment" (rear)
     switching: false,
-    narrow: false,       // over a serial radio: low-bitrate voice only
+    narrow: false,       // over a serial radio: the call the line carries
+    radio: null,         // …what it carries: { rate, voice, video } (call_plan)
+    linkTimer: null,
     connectTimer: null,
     sharing: false,      // sending the screen instead of the camera
   };
@@ -183,59 +189,58 @@ import * as tuning from "./call_tuning.js";
     return { iceServers: [] };
   }
 
-  /** The RTCPeerConnection part of the ICE config, and whether the contact
-   *  is reached over a serial radio. */
+  /** The RTCPeerConnection part of the ICE config, whether the contact is
+   *  reached over a serial radio, and what that radio carries. */
   function splitIceConfig(cfg) {
-    const { narrow, ...rtc } = cfg || {};
-    return { rtc, narrow: !!narrow };
+    const { narrow, radio, ...rtc } = cfg || {};
+    return { rtc, narrow: !!narrow, radio: narrow ? (radio || null) : null };
   }
 
-  /** SDP for a radio call: Opus at ~8 kbit/s, mono, 60 ms packets (fewer,
-   *  bigger packets: less overhead per packet), in-band error correction, and
-   *  nothing sent during silence. */
-  function narrowAudio(sdp) {
-    const pt = /a=rtpmap:(\d+) opus\/48000/i.exec(sdp)?.[1];
-    if (!pt) return sdp;
-    const ours = /^(maxaveragebitrate|maxplaybackrate|stereo|sprop-stereo|useinbandfec|usedtx)=/i;
-    const params = `maxaveragebitrate=${RADIO_AUDIO_BITRATE};maxplaybackrate=16000;stereo=0;`
-      + "sprop-stereo=0;useinbandfec=1;usedtx=1";
-    const line = `a=fmtp:${pt} `;
-    const fmtp = new RegExp(`^a=fmtp:${pt} ([^\\r\\n]*)`, "m");
-    let out = sdp.replace(/^a=(max)?ptime:[^\r\n]*\r?\n/gm, "");
-    if (fmtp.test(out)) {
-      out = out.replace(fmtp, (_whole, existing) => line + [
-        ...existing.split(";").map((p) => p.trim()).filter((p) => p && !ours.test(p)),
-        params,
-      ].join(";"));
-    } else {
-      out = out.replace(new RegExp(`^(a=rtpmap:${pt} opus/48000[^\\r\\n]*)`, "mi"),
-        `$1\r\n${line}${params}`);
-    }
-    // (Line endings stay CRLF; the new lines go right after the Opus fmtp.)
-    return out.replace(fmtp, (whole) => `${whole}\r\na=ptime:60\r\na=maxptime:60`);
+  // Over a radio: the planned voice (an older node sends no plan: the
+  // settings every radio call had before 0.19.6).
+  const radioVoice = () => call.radio?.voice || tuning.RADIO_VOICE;
+  // Video may be sent: not on a radio, or on one fast enough for it.
+  const videoAllowed = () => !call.narrow || !!call.radio?.video;
+  const tooSlow = (radio) => !!radio && !radio.voice;
+
+  function sayTooSlow(radio) {
+    app().toast?.(`The radio link is too slow for a call: it carries about ${tuning.kbs(radio.rate)}, `
+      + `a call needs ${tuning.kbs(radio.voice_min)}.`, "error");
   }
 
-  /** Cap our own voice encoder too (the SDP tells the other side); once the
-   *  call is negotiated (before that, some WebViews refuse it). */
-  async function limitAudioBitrate(pc) {
-    for (const sender of pc.getSenders()) {
-      if (sender.track?.kind !== "audio") continue;
-      try {
-        const params = sender.getParameters();
-        params.encodings = params.encodings?.length ? params.encodings : [{}];
-        params.encodings.forEach((e) => { e.maxBitrate = RADIO_AUDIO_BITRATE; });
-        await sender.setParameters(params);
-      } catch (_) { /* older WebView: the SDP limit still applies */ }
-    }
+  function sayVoiceOnly(radio, lead = "Calling with voice only") {
+    app().toast?.(radio
+      ? `${lead}: video needs a link of ${tuning.kbs(radio.video_min)} or more, `
+        + `this radio carries about ${tuning.kbs(radio.rate)}.`
+      : `${lead}: video calls need Wi-Fi or mobile data, this call goes over the radio.`);
+  }
+
+  /** The call's link, as the node says it is now. */
+  function setLink(narrow, radio) {
+    call.narrow = narrow;
+    call.radio = narrow ? radio : null;
+    tuning.useCamera(narrow && radio?.video ? tuning.radioCamera(radio.video) : null);
+  }
+
+  function describe(sdp) {
+    if (!call.narrow) return tuning.mungeVideoSdp(sdp);
+    const voice = tuning.radioVoiceSdp(sdp, radioVoice());
+    return call.radio?.video ? tuning.mungeVideoSdp(voice) : voice;
   }
 
   async function localDescription(pc, description) {
-    const sdp = call.narrow ? narrowAudio(description.sdp) : tuning.mungeVideoSdp(description.sdp);
-    await pc.setLocalDescription({ type: description.type, sdp });
+    await pc.setLocalDescription({ type: description.type, sdp: describe(description.sdp) });
   }
 
   async function remoteDescription(pc, type, sdp) {
     await pc.setRemoteDescription({ type, sdp: call.narrow ? sdp : tuning.mungeVideoSdp(sdp) });
+  }
+
+  /** The voice encoder's cap and the playback delay, for the link the call
+   *  is on now (once negotiated: before that, some WebViews refuse it). */
+  async function tuneVoice(pc) {
+    await tuning.limitVoiceSender(pc, call.narrow ? radioVoice() : null);
+    if (call.narrow) tuning.tuneVoiceReceivers(pc);
   }
 
   /** Connected: the camera's encoder settings (and a shared screen's), and
@@ -247,6 +252,68 @@ import * as tuning from "./call_tuning.js";
     for (const receiver of pc.getReceivers?.() || []) {
       if (receiver.track?.kind === "video") tuning.tuneReceiver(receiver);
     }
+    if (call.narrow && pc === call.pc) await tuneVoice(pc);
+  }
+
+  /* ── A call whose session moves to the radio, or off it ──
+   * Serial is turned on in Settings during a call: the picture would never
+   * get through and voice packets made for Wi-Fi are too many for the line. So the call
+   * asks its node now and then how the contact is reached; when that changes,
+   * video stops (unless the line carries it), the voice is capped at once,
+   * and the caller sends a new offer so both sides use the radio's packet
+   * length (or go back to normal when the session leaves the radio). */
+  const linkKey = (narrow, radio) => JSON.stringify([narrow, radio?.voice || null, radio?.video || null]);
+
+  async function checkLink() {
+    const pc = call.pc;
+    if (!pc || !call.peer || !inCall() || call.lostAt) return;
+    let cfg;
+    try {
+      const res = await fetch(`/api/call/link?peer=${encodeURIComponent(call.peer)}`, { credentials: "same-origin" });
+      if (!res.ok) return;
+      cfg = await res.json();
+    } catch (_) {
+      return;
+    }
+    if (pc !== call.pc) return;
+    if (await linkChanged(!!cfg.narrow, cfg.radio || null) && call.role === "caller") restartIce({ ice: false });
+  }
+
+  /** Apply a changed link to the running call. True if it changed. */
+  async function linkChanged(narrow, radio) {
+    if (linkKey(narrow, narrow ? radio : null) === linkKey(call.narrow, call.radio)) {
+      if (narrow && radio) call.radio = radio;  // (the measured rate, for messages)
+      return false;
+    }
+    const onto = narrow && !call.narrow;
+    setLink(narrow, radio);
+    if (narrow && tooSlow(radio)) {
+      sayTooSlow(radio);
+      hangup("failed");
+      return false;
+    }
+    if (narrow && !radio?.video && (call.video || call.sharing || call.local?.getVideoTracks().length)) {
+      // No picture over this line: the camera (or the shared screen) stops.
+      call.sharing = false;
+      call.video = false;
+      call.speaker = false;
+      await useVideoTrack(null);
+      $("#call-overlay")?.classList.remove("video", "local-on");
+      $("#call-toggle-camera")?.classList.add("hidden");
+      $("#call-switch-camera")?.classList.add("hidden");
+      showSharing();
+      routeAudio(true);
+      sayVoiceOnly(radio, "The call moved to the radio and goes on with voice only");
+    } else if (onto) {
+      app().toast?.("The call moved to the radio");
+    }
+    $("#call-share-screen")?.classList.toggle("hidden", !(canShareScreen() && videoAllowed()));
+    updateButtons();
+    if (call.pc) {
+      await tuneVoice(call.pc);
+      await tuneConnection(call.pc);
+    }
+    return true;
   }
 
   function tuneWhenConnected(pc) {
@@ -416,7 +483,9 @@ import * as tuning from "./call_tuning.js";
       try { pc.addTransceiver("audio", { direction: "sendrecv" }); } catch (_) { /* old WebView */ }
     }
     const video = trs.filter((t) => t.receiver?.track?.kind === "video");
-    if (!video.length && call.role === "caller") {
+    // (Not over a radio too slow for a picture: the slot would only make the
+    // offer bigger, and the call slower to set up.)
+    if (!video.length && call.role === "caller" && videoAllowed()) {
       try { pc.addTransceiver("video", { direction: "sendrecv" }); } catch (_) { /* old WebView */ }
       return;
     }
@@ -605,6 +674,10 @@ import * as tuning from "./call_tuning.js";
 
   async function toggleScreen() {
     if (!call.pc || !call.local || call.switching) return;
+    if (!call.sharing && !videoAllowed()) {
+      sayVoiceOnly(call.radio, "A screen can't be shared here");
+      return;
+    }
     call.switching = true;
     try {
       if (!call.sharing) {
@@ -782,6 +855,8 @@ import * as tuning from "./call_tuning.js";
     updateLatency();
     clearInterval(call.healthTimer);
     call.healthTimer = setInterval(keepMediaGoing, 2000);
+    clearInterval(call.linkTimer);
+    call.linkTimer = setInterval(checkLink, LINK_CHECK_MS);
     clearInterval(call.clockTimer);
     call.clockTimer = setInterval(() => {
       const s = Math.floor((Date.now() - call.startedAt) / 1000);
@@ -796,6 +871,8 @@ import * as tuning from "./call_tuning.js";
     clearInterval(call.recoverTimer);
     clearInterval(call.healthTimer);
     clearInterval(call.latencyTimer);
+    clearInterval(call.linkTimer);
+    tuning.useCamera(null);
     $("#call-latency")?.classList.add("hidden");
     try { call.pc?.close(); } catch (_) { /* ignore */ }
     for (const leg of legs.values()) {
@@ -814,7 +891,8 @@ import * as tuning from "./call_tuning.js";
       remote: null, role: null, state: "idle", pendingOffer: null, pendingIce: [],
       ringTimer: null, muted: false, cameraOff: false, speaker: false,
       startedAt: 0, lostAt: 0, recoverTimer: null, restarting: false, facing: "user", switching: false,
-      narrow: false, connectTimer: null, healthTimer: null, recovering: false, latencyTimer: null,
+      narrow: false, radio: null, linkTimer: null,
+      connectTimer: null, healthTimer: null, recovering: false, latencyTimer: null,
       sharing: false, sentSharing: undefined, remoteScreen: false, remoteVideo: false, host: null, group: null, roster: new Map(), kicked: {},
     });
     $("#call-overlay")?.classList.remove("rear-camera", "screen-sharing", "remote-screen");
@@ -1003,7 +1081,7 @@ import * as tuning from "./call_tuning.js";
     // Only now: before the camera is open, browsers list at most one camera
     // (privacy), so a check made earlier hid the button on a phone answering.
     if (call.video) showSwitchIfTwoCameras();
-    $("#call-share-screen")?.classList.toggle("hidden", !(canShareScreen() && !call.narrow));
+    $("#call-share-screen")?.classList.toggle("hidden", !(canShareScreen() && videoAllowed()));
   }
 
   /* ── Surviving a network switch ──
@@ -1060,18 +1138,23 @@ import * as tuning from "./call_tuning.js";
 
   async function freshIceConfig(pc) {
     try {
-      const cfg = await iceConfig(call.peer);  // addresses may have changed
-      pc.setConfiguration({ ...pc.getConfiguration(), ...cfg });
+      // (addresses may have changed, and so may the link: onto the radio or off it)
+      const { rtc, narrow, radio } = splitIceConfig(await iceConfig(call.peer));
+      pc.setConfiguration({ ...pc.getConfiguration(), ...rtc });
+      if (pc === call.pc) await linkChanged(narrow, radio);
     } catch (_) { /* keep the old one */ }
   }
 
-  async function restartIce() {
+  /** A new offer: with new ICE (the session came back), or only new media
+   *  settings (``ice: false``: the session moved to the radio or off it). */
+  async function restartIce({ ice = true } = {}) {
     const pc = call.pc;
     if (!pc || call.restarting || call.role !== "caller") return;
     call.restarting = true;
     try {
       await freshIceConfig(pc);
-      await localDescription(pc, await pc.createOffer({ iceRestart: true }));
+      if (pc !== call.pc) return;
+      await localDescription(pc, await pc.createOffer(ice ? { iceRestart: true } : {}));
       await gathered(pc);
       if (pc === call.pc) {
         await signal(call.peer, { type: "reoffer", call_id: call.id, sdp: pc.localDescription.sdp });
@@ -1088,11 +1171,13 @@ import * as tuning from "./call_tuning.js";
     if (!pc || call.role !== "callee") return;
     try {
       await freshIceConfig(pc);
+      if (pc !== call.pc) return;
       await remoteDescription(pc, "offer", sdp);
       await localDescription(pc, await pc.createAnswer());
       await gathered(pc);
       if (pc === call.pc) {
         await signal(call.peer, { type: "answer", call_id: call.id, sdp: pc.localDescription.sdp });
+        await tuneVoice(pc);
       }
     } catch (_) { /* a newer offer follows */ }
   }
@@ -1111,15 +1196,22 @@ import * as tuning from "./call_tuning.js";
       app().toast?.("Already in a call", "error");
       return;
     }
-    const { rtc, narrow } = splitIceConfig(await iceConfig(peer));
-    if (narrow && video) {
+    const { rtc, narrow, radio } = splitIceConfig(await iceConfig(peer));
+    if (narrow && tooSlow(radio)) {
+      sayTooSlow(radio);
+      return;
+    }
+    if (narrow && video && !radio?.video) {
+      // Under what a picture needs: voice only (and no screen).
       video = false;
-      app().toast?.("Video calls need Wi-Fi or mobile data — calling with voice over the radio");
+      screen = false;
+      sayVoiceOnly(radio);
     }
     Object.assign(call, {
       id: newCallId(), peer, peerName, video, role: "caller", state: "outgoing",
-      speaker: video, narrow, host: me(), roster: new Map(), kicked: {}, group: null,
+      speaker: video, host: me(), roster: new Map(), kicked: {}, group: null,
     });
+    setLink(narrow, radio);
     showOverlay("outgoing");
     setStatus("Starting…");
     try {
@@ -1266,10 +1358,16 @@ import * as tuning from "./call_tuning.js";
     clearTimeout(call.ringTimer);
     stopRinging();
     call.state = "connecting";
-    const { rtc, narrow } = splitIceConfig(await iceConfig(call.peer));
+    const { rtc, narrow, radio } = splitIceConfig(await iceConfig(call.peer));
     if (call.state !== "connecting") return;  // hung up meanwhile
-    call.narrow = narrow;
-    call.video = !!withVideo && call.video && !narrow;  // (no video over a radio)
+    if (narrow && tooSlow(radio)) {
+      sayTooSlow(radio);
+      decline("failed");
+      return;
+    }
+    setLink(narrow, radio);
+    if (withVideo && call.video && !videoAllowed()) sayVoiceOnly(radio, "Answering with voice only");
+    call.video = !!withVideo && call.video && videoAllowed();  // (no video over a slow radio)
     call.speaker = call.video;
     showOverlay("active");
     setStatus("Connecting…");
@@ -1280,7 +1378,7 @@ import * as tuning from "./call_tuning.js";
       await flushIce();
       attachLocal(await getMedia(call.video));
       await localDescription(call.pc, await call.pc.createAnswer());
-      if (narrow) await limitAudioBitrate(call.pc);
+      if (narrow) await tuneVoice(call.pc);
       await signal(call.peer, { type: "answer", call_id: call.id, sdp: call.pc.localDescription.sdp });
       if (call.group) joinGroup();
     } catch (err) {
@@ -1327,7 +1425,7 @@ import * as tuning from "./call_tuning.js";
         } catch (_) {
           return;  // answer to an older restart offer
         }
-        if (call.narrow) await limitAudioBitrate(call.pc);
+        await tuneVoice(call.pc);
         if (call.sharing) await tuneVideoSender(videoSender(), true);
         await flushIce();
         call.sentSharing = undefined;
@@ -1878,7 +1976,7 @@ import * as tuning from "./call_tuning.js";
     // Your own picture (top right; grey with no camera): click it to share a
     // screen or a window instead, and again to go back.
     $("#call-local-video")?.addEventListener("click", (e) => {
-      if (isMini() || !canShareScreen() || call.narrow || !inCall()) return;
+      if (isMini() || !canShareScreen() || !videoAllowed() || !inCall()) return;
       e.stopPropagation();
       toggleScreen();
     });

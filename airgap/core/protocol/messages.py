@@ -39,6 +39,7 @@ class MessageType(IntEnum):
     PUNCH = 0x24  # hole punching offer/answer (punch.py)
     CALL_SIGNAL = 0x60
     CALL_MEDIA = 0x61
+    MEDIA_HELLO = 0x62  # "I take compact call media on the radio" (radio_calls.py, 0.19.6)
     GROUP_UPDATE = 0x70
     GROUP_TEXT = 0x71
     GROUP_LEAVE = 0x72
@@ -73,6 +74,7 @@ SESSION_MESSAGE_TYPES = frozenset(
         MessageType.SYNC,
         MessageType.CALL_SIGNAL,
         MessageType.CALL_MEDIA,
+        MessageType.MEDIA_HELLO,
         MessageType.GROUP_UPDATE,
         MessageType.GROUP_TEXT,
         MessageType.GROUP_LEAVE,

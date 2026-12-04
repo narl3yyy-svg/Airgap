@@ -763,6 +763,14 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
             return web.json_response({"error": "call relay unavailable"}, status=503)
         return web.json_response(cfg)
 
+    async def call_link(request: web.Request) -> web.Response:
+        """How a call with this contact must be made right now (asked again
+        during a call: the session may move to the radio or off it)."""
+        peer = request.rel_url.query.get("peer", "")
+        if not is_valid_hash_id(peer) or not node.backend.is_trusted(peer):
+            return web.json_response({"error": "unknown contact"}, status=400)
+        return web.json_response(node.backend.call_link_plan(peer))
+
     # ── Profile pictures ──
 
     async def avatar_get(request: web.Request) -> web.Response:
@@ -1369,6 +1377,7 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
     app.router.add_post("/api/groups/{group_id}/transfer", groups_transfer)
     app.router.add_post("/api/call/signal", call_signal)
     app.router.add_get("/api/call/ice", call_ice)
+    app.router.add_get("/api/call/link", call_link)
     app.router.add_get("/api/settings", settings_get)
     app.router.add_post("/api/settings", settings_post)
     app.router.add_get("/api/browse", browse_folders)

@@ -1,5 +1,65 @@
 # Airgap Release Notes
 
+## v0.19.6 (2026-12-04)
+
+### Calls over a serial radio are made for what the line carries
+- **No video on a serial link that's too slow for it.** Airgap measures
+  what your radio or cable really gets across. Video and screen sharing need
+  30 KB/s or more (a fast USB serial cable or bridge); under that the call
+  is voice only, and the app says so with the measured speed instead of
+  showing a black picture. Under 1.1 KB/s there's no call at all, with a
+  message saying why.
+- **The radio no longer takes over a call by itself.** Before, the radio
+  could replace the Wi-Fi or mobile-data session in the middle of a video
+  call, and the picture went black. Nothing switches between serial and the
+  network by itself any more (see below).
+- **Voice now fits a radio that gets 2 KB/s across.** A voice packet took
+  ~150 bytes on the line and now takes ~75 to 95: the packet is sealed in a
+  short form (10 bytes instead of 38), its header isn't sent in full every
+  time, and the slower the line, the longer the voice packets. Nothing is
+  sent while nobody talks. In our test on a simulated 2 KB/s radio, 0.19.5
+  lost 73 % of the voice packets (a third of what was said never arrived);
+  0.19.6 drops none with one person talking and about 4 % when both talk
+  at once, and everything said is heard.
+- **Lower delay.** Voice goes ahead of everything else, is never written
+  into a full line (old voice is dropped, not queued, so a call can't fall
+  seconds behind), two people talking share a slow radio evenly, and file
+  transfers pause while somebody talks. Measured from mouth to ear: about
+  0.13 s on a 57,600 baud cable, 0.25 s on a telemetry radio (SiK), 0.33 s
+  on a 19,200 baud cable and 0.4 to 0.55 s on a 2 KB/s radio (most of that
+  is the 120 ms voice packets such a line needs).
+- **Calls connect about a third faster on a slow radio** (~7 s instead of
+  ~11 s at 2 KB/s): the call's setup messages are compressed, and copies of
+  the browsers' key exchange no longer fill the line.
+- Both devices need 0.19.6 for the smaller packets; with an older version
+  on the other side calls work as before.
+- Not fixed: a radio that doesn't take turns by itself (a plain LoRa serial
+  bridge with no channel access of its own) still can't carry a call. The
+  two sides' packets collide. Messages and files work on those as before.
+
+### The serial setting decides: no automatic switching
+- **Serial on (*Settings → Serial*): Airgap always uses the serial device**
+  to reach your contacts, even when there is Wi-Fi or mobile data. A contact
+  that tries over the network is refused.
+- **Serial off: Wi-Fi first, mobile data second.** Airgap uses the Wi-Fi/LAN
+  when you and the contact share one and the internet otherwise. New: a
+  session that runs over the internet moves to the Wi-Fi by itself once you
+  are both on the same one (not in the middle of a call; it moves when the
+  call is over). When the Wi-Fi goes, it reconnects over mobile data as
+  before.
+- The automatic failover between the radio and the network is gone: a
+  session no longer moves from the internet to the radio when a contact
+  comes into range, from the radio to a shared Wi-Fi, or to the radio when
+  the Wi-Fi stops answering.
+- Both devices need the same choice: one with serial on and one with it off
+  don't connect.
+- Turning serial on closes the network sessions with your contacts at once.
+  Turning it off reconnects over the network, and a file that was moving
+  carries on there.
+- A contact that has never connected with you can't be recognised on the
+  radio yet: pairing and that first connection still happen over the
+  network. After that only the serial device is used.
+
 ## v0.19.5 (2026-12-03)
 
 ### Contacts on the same Wi-Fi connect at once

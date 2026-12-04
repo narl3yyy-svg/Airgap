@@ -335,7 +335,7 @@ class PunchMixin:
         for hash_id, link in list(self._links.items()):
             if link.handshake_complete and self.is_trusted(hash_id):
                 await self.send_rendezvous(hash_id)
-        self.check_paths_now()  # (we may share a Wi-Fi with someone on the radio now)
+        self.check_paths_now()  # (a contact we only reach over Tor may be direct now)
 
     async def note_public_address(self: MessagingBackend) -> None:
         current = self.public_candidates()

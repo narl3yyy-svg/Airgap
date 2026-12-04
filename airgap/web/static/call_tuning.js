@@ -23,8 +23,18 @@ export function cameraOptions(overrides = {}) {
   return { ...CAMERA, ...overrides };
 }
 
+/* The camera settings in use: CAMERA, or a smaller picture while a call goes
+ * over a serial line fast enough for video (useCamera(radioCamera(plan))). */
+let current = CAMERA;
+export function useCamera(options) {
+  current = options || CAMERA;
+}
+export function camera() {
+  return current;
+}
+
 /** getUserMedia video constraints for the camera. */
-export function cameraConstraints(facing, o = CAMERA) {
+export function cameraConstraints(facing, o = current) {
   return {
     facingMode: facing,
     width: { ideal: o.width },
@@ -57,12 +67,12 @@ export const codecsReady = (async () => {
   hardwareFirst = [...CAMERA.codecs].sort((a, b) => Number(efficient.has(b)) - Number(efficient.has(a)));
 })();
 
-export function codecOrder(o = CAMERA) {
+export function codecOrder(o = current) {
   return o === CAMERA && hardwareFirst ? hardwareFirst : o.codecs;
 }
 
 /** Before the offer or answer: the camera's content hint and codec order. */
-export function prepareCameraTransceiver(pc, track, o = CAMERA) {
+export function prepareCameraTransceiver(pc, track, o = current) {
   if (!track || track.kind !== "video") return;
   try { track.contentHint = o.contentHint; } catch (_) { /* old WebView */ }
   const tr = pc.getTransceivers?.().find((t) => t.sender?.track === track);
@@ -86,7 +96,7 @@ export function preferVideoCodecs(transceiver, order = CAMERA.codecs) {
 
 /** Once negotiated: the bitrate cap, frame rate and what gives way first
  *  when the link is short (resolution, so the motion stays smooth). */
-export async function tuneCameraSender(sender, o = CAMERA) {
+export async function tuneCameraSender(sender, o = current) {
   if (!sender?.getParameters) return;
   try {
     const params = sender.getParameters();
@@ -108,7 +118,7 @@ export async function tuneCameraSender(sender, o = CAMERA) {
 
 /** Play frames as soon as the network allows (the browser still grows the
  *  buffer by itself on a jittery link). */
-export function tuneReceiver(receiver, o = CAMERA) {
+export function tuneReceiver(receiver, o = current) {
   if (!receiver) return;
   try {
     if ("jitterBufferTarget" in receiver) receiver.jitterBufferTarget = o.jitterBufferTarget;
@@ -118,7 +128,7 @@ export function tuneReceiver(receiver, o = CAMERA) {
 /** SDP for a call: video starts at startBitrate instead of climbing from
  *  300 kbit/s (seconds of a blurry picture). The browser still backs off at
  *  once if the link can't carry it. Chrome/WebView read it; others ignore it. */
-export function mungeVideoSdp(sdp, o = CAMERA) {
+export function mungeVideoSdp(sdp, o = current) {
   if (!sdp || !o.startBitrate) return sdp;
   const video = /^m=video[^\r\n]*$/m.exec(sdp);
   if (!video) return sdp;
@@ -134,4 +144,105 @@ export function mungeVideoSdp(sdp, o = CAMERA) {
     out = out.replace(new RegExp(`^(a=rtpmap:${pt} [^\\r\\n]*)$`, "m"), `$1\r\na=fmtp:${pt} ${param}`);
   }
   return out;
+}
+
+/* ── Calls over a serial radio ──
+ *
+ * The node measures what the line carries and plans the call for it
+ * (airgap/core/messaging/radio_calls.py, call_plan): `voice` is
+ * { ptime, bitrate, playback, fec }, `video` (only on a fast line) is
+ * { bitrate, width, height, fps }. Every byte counts: a radio that gets
+ * 2 KB/s across carries 6 kbit/s Opus in 120 ms packets and nothing else.
+ */
+export const RADIO_VOICE = Object.freeze({ ptime: 60, bitrate: 8000, playback: 16000, fec: true });
+
+/** The local SDP of a call over a radio:
+ *  - Opus only (no RED, which sends every packet twice, no G.711/G.722), at
+ *    the planned bitrate and packet length, mono, nothing sent during silence;
+ *  - no RTP header extensions on the voice (8 to 12 bytes a packet). */
+export function radioVoiceSdp(sdp, voice = RADIO_VOICE) {
+  if (!sdp) return sdp;
+  const parts = sdp.split(/(?=^m=)/m);
+  return parts.map((part) => (part.startsWith("m=audio") ? radioAudioSection(part, voice) : part)).join("");
+}
+
+function radioAudioSection(section, voice) {
+  const pt = /^a=rtpmap:(\d+) opus\/48000/im.exec(section)?.[1];
+  if (!pt) return section;
+  const eol = section.includes("\r\n") ? "\r\n" : "\n";
+  const ours = /^(maxaveragebitrate|maxplaybackrate|stereo|sprop-stereo|useinbandfec|usedtx|cbr)=/i;
+  const params = `maxaveragebitrate=${voice.bitrate};maxplaybackrate=${voice.playback};stereo=0;`
+    + `sprop-stereo=0;useinbandfec=${voice.fec ? 1 : 0};usedtx=1`;
+  let fmtp = params;
+  const out = [];
+  for (const line of section.split(/\r?\n/)) {
+    if (!line) continue;
+    if (line.startsWith("m=audio")) {
+      const head = line.split(" ").slice(0, 3).join(" ");
+      out.push(`${head} ${pt}`);
+      continue;
+    }
+    const codec = /^a=(rtpmap|fmtp|rtcp-fb):(\d+)[ ]?(.*)$/.exec(line);
+    if (codec) {
+      if (codec[2] !== pt) continue;                      // another codec: not offered
+      if (codec[1] === "rtcp-fb") continue;               // (transport-cc: with its extension)
+      if (codec[1] === "fmtp") {
+        fmtp = [...codec[3].split(";").map((p) => p.trim()).filter((p) => p && !ours.test(p)), params].join(";");
+        continue;
+      }
+      out.push(line);
+      continue;
+    }
+    if (/^a=(extmap:|extmap-allow-mixed|ptime:|maxptime:)/.test(line)) continue;
+    out.push(line);
+  }
+  const at = out.findIndex((l) => l.startsWith(`a=rtpmap:${pt} `));
+  out.splice(at + 1, 0, `a=fmtp:${pt} ${fmtp}`, `a=ptime:${voice.ptime}`, `a=maxptime:${voice.ptime}`);
+  return out.join(eol) + eol;
+}
+
+/** Cap our own voice encoder too (the SDP tells the other side); `voice`
+ *  null takes the cap off again (the call left the radio). */
+export async function limitVoiceSender(pc, voice = RADIO_VOICE) {
+  for (const sender of pc?.getSenders?.() || []) {
+    if (sender.track?.kind !== "audio") continue;
+    try {
+      const params = sender.getParameters();
+      params.encodings = params.encodings?.length ? params.encodings : [{}];
+      params.encodings.forEach((e) => {
+        if (voice) e.maxBitrate = voice.bitrate;
+        else delete e.maxBitrate;
+      });
+      await sender.setParameters(params);
+    } catch (_) { /* older WebView: the SDP limit still applies */ }
+  }
+}
+
+/** Voice as soon as it arrives: the browser keeps only the buffer the
+ *  radio's own jitter needs. */
+export function tuneVoiceReceivers(pc) {
+  for (const receiver of pc?.getReceivers?.() || []) {
+    if (receiver.track?.kind !== "audio") continue;
+    try {
+      if ("jitterBufferTarget" in receiver) receiver.jitterBufferTarget = 0;
+    } catch (_) { /* not supported */ }
+  }
+}
+
+/** The camera on a serial line fast enough for video: a small picture at
+ *  the bitrate the line has room for. */
+export function radioCamera(video) {
+  return cameraOptions({
+    maxBitrate: video.bitrate,
+    startBitrate: Math.round(video.bitrate * 0.6 / 1000),
+    width: video.width, height: video.height,
+    frameRate: video.fps, maxFramerate: video.fps,
+    scalabilityMode: "L1T2",
+  });
+}
+
+/** "5.6 KB/s", for messages about what a radio carries. */
+export function kbs(bytesPerSecond) {
+  const v = bytesPerSecond / 1000;
+  return `${v >= 10 ? Math.round(v) : v.toFixed(1)} KB/s`;
 }
