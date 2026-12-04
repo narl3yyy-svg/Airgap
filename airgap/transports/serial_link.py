@@ -60,7 +60,7 @@ K_DATAGRAM = 5  # one packet, unacknowledged (call audio)
 # The same with a 4-byte header and a 16-bit checksum (6 bytes around the
 # payload instead of 14): on a 2 KB/s radio, 8 bytes a voice packet is 10 %.
 # (Its payload is sealed and authenticated by the session; the checksum only
-# finds the packet's end.) Airgap 0.19.6 and later.
+# finds the packet's end.) Airgap 0.19.7 and later.
 K_DATAGRAM_SHORT = 6
 SHORT_HDR = struct.Struct(">2sBB")  # magic, kind, payload length
 CRC16 = struct.Struct(">H")
@@ -362,7 +362,7 @@ class SerialLink:
     def send_datagram(self, data: bytes, *, short: bool = False, low: bool = False) -> bool:
         """Send ``data`` as one unacknowledged packet, ahead of everything
         else. False if it doesn't fit in one packet. ``short``: the compact
-        packet (the other side must be 0.19.6 or later; it gets the payload
+        packet (the other side must be 0.19.7 or later; it gets the payload
         with ``SHORT_MARK`` in front). ``low``: not voice (it goes when no
         voice is waiting)."""
         if len(data) > MAX_DATAGRAM:

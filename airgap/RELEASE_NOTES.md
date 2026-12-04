@@ -1,6 +1,8 @@
 # Airgap Release Notes
 
-## v0.19.6 (2026-12-04)
+## v0.19.7 (2026-12-04)
+
+(There is no 0.19.6: it was tagged but never published.)
 
 ### Calls over a serial radio are made for what the line carries
 - **No video on a serial link that's too slow for it.** Airgap measures
@@ -19,7 +21,7 @@
   time, and the slower the line, the longer the voice packets. Nothing is
   sent while nobody talks. In our test on a simulated 2 KB/s radio, 0.19.5
   lost 73 % of the voice packets (a third of what was said never arrived);
-  0.19.6 drops none with one person talking and about 4 % when both talk
+  0.19.7 drops none with one person talking and about 4 % when both talk
   at once, and everything said is heard.
 - **Lower delay.** Voice goes ahead of everything else, is never written
   into a full line (old voice is dropped, not queued, so a call can't fall
@@ -31,7 +33,7 @@
 - **Calls connect about a third faster on a slow radio** (~7 s instead of
   ~11 s at 2 KB/s): the call's setup messages are compressed, and copies of
   the browsers' key exchange no longer fill the line.
-- Both devices need 0.19.6 for the smaller packets; with an older version
+- Both devices need 0.19.7 for the smaller packets; with an older version
   on the other side calls work as before.
 - Not fixed: a radio that doesn't take turns by itself (a plain LoRa serial
   bridge with no channel access of its own) still can't carry a call. The

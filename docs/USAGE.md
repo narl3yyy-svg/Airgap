@@ -150,7 +150,7 @@ telemetry radios, LoRa or ESP32 serial bridges), no network at all.
 - **Which adapter:** *Automatic* (default) uses the adapter plugged in most
   recently and moves to a new one as soon as it's plugged in. Picking one
   saves it; the trash icon next to the list forgets it (back to Automatic).
-- **The setting decides, nothing switches by itself (0.19.6).** With
+- **The setting decides, nothing switches by itself (0.19.7).** With
   *Settings → Serial* on, your contacts are reached over the serial device
   and nothing else, even when there is Wi-Fi or mobile data; a contact that
   tries over the network is refused. With it off, Airgap uses Wi-Fi/LAN when

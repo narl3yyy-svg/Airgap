@@ -176,7 +176,7 @@ class SerialTransport(Transport):
     ) -> bool:
         """At once, unacknowledged (call audio). False: too large for one
         radio packet, or the port is closed. ``short``: the compact packet
-        (0.19.6 and later on the other side); ``low``: not voice (the call's
+        (0.19.7 and later on the other side); ``low``: not voice (the call's
         keep-alives and reports: after the voice)."""
         if not self._link or not self.alive:
             return False

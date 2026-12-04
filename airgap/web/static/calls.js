@@ -197,7 +197,7 @@ import * as tuning from "./call_tuning.js";
   }
 
   // Over a radio: the planned voice (an older node sends no plan: the
-  // settings every radio call had before 0.19.6).
+  // settings every radio call had before 0.19.7).
   const radioVoice = () => call.radio?.voice || tuning.RADIO_VOICE;
   // Video may be sent: not on a radio, or on one fast enough for it.
   const videoAllowed = () => !call.narrow || !!call.radio?.video;

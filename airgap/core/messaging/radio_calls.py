@@ -8,7 +8,7 @@ around it) that is ~60 bytes of overhead on ~55 bytes of voice, 17 times a
 second: 2.5 KB/s for an 8 kbit/s voice, more than a slow radio carries. The
 packets then queue up in the radio, and the call's delay grows to seconds.
 
-So, between two devices that both understand it (``MEDIA_HELLO``, 0.19.6):
+So, between two devices that both understand it (``MEDIA_HELLO``, 0.19.7):
 
 - **the line is measured**, and the call is planned for it
   (:func:`call_plan`): the slower the line, the longer the voice packets
@@ -278,7 +278,7 @@ class RadioCallsMixin:
     # ── "I understand compact media" ──
 
     def radio_media_hello(self: MessagingBackend, link: PeerLink) -> None:
-        """Tell a contact on the radio that we take compact media (0.19.6);
+        """Tell a contact on the radio that we take compact media (0.19.7);
         it answers with its own. Older versions ignore it."""
         if link.transport != "serial" or not link.handshake_complete:
             return
@@ -312,7 +312,7 @@ class RadioCallsMixin:
 
     def _pack_call_signal(self: MessagingBackend, link: PeerLink, body: bytes) -> tuple[bytes, int]:
         """A call's offer and answer are a few KB of text: seconds on a slow
-        radio. Compressed for a contact that reads it (0.19.6)."""
+        radio. Compressed for a contact that reads it (0.19.7)."""
         if self.compact_media(link) and len(body) > 200:
             return zlib.compress(body, 9), Flags.COMPRESSED
         return body, 0

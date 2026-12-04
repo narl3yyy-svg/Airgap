@@ -24,7 +24,7 @@ What each version up to 0.17 brought, from the roadmap. The current version is i
 - [x] Direct UDP between networks (QUIC-style reliable, encrypted transport in pure Python; STUN + hole punching; BBR; Tor only as the meeting point)
 - [x] No relays and no servers at all (0.13.0); group chats over direct links
 - [x] USB serial adapters on Android (USB host API), Automatic adapter choice
-- [x] Serial radios: reliable link for lossy half-duplex radios, private contact beacons (nobody discovered over the air), radio before the internet (until 0.19.6: the serial setting decides)
+- [x] Serial radios: reliable link for lossy half-duplex radios, private contact beacons (nobody discovered over the air), radio before the internet (until 0.19.7: the serial setting decides)
 - [x] Voice calls over a serial radio (low-bitrate Opus as unacknowledged radio datagrams); file speed and time left on every path
 
 **Done (v0.10.0)**

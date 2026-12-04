@@ -1,5 +1,5 @@
 """Calls over a serial radio: what a line can carry, and the compact voice
-packets (0.19.6)."""
+packets (0.19.7)."""
 
 from __future__ import annotations
 
