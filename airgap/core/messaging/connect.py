@@ -8,14 +8,14 @@ import contextlib
 import hashlib
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from airgap.core.messaging.links import PeerLink
 from airgap.core.messaging.radio import RADIO_HEARD_RECENTLY
 from airgap.core.messaging.tor import ONION_VIRTUAL_PORT
-from airgap.core.protocol import pq
+from airgap.core.protocol import compact_hello, pq
 from airgap.core.protocol.crypto import (
     HANDSHAKE_MAX_SKEW,
     REKEY_AFTER_BYTES,
@@ -806,9 +806,28 @@ class ConnectMixin:
 
     def _identity_hello(
         self: MessagingBackend, kind: MessageType, kx: KeyExchange, transport: str,
-        peer_hash: str, answering: bytes = b"",
+        peer_hash: str, answering: bytes = b"", compact: bool | None = None,
     ) -> bytes:
         identity = self._identity_for_transport(transport)
+        if compact is None:
+            # On the radio, to a contact whose beacon says it understands it:
+            # the compact handshake (half the bytes, half the time on the air).
+            compact = transport == "serial" and self.radio_compact(peer_hash)
+        if compact:
+            return build_header(kind, body=compact_hello.encode(
+                version=HANDSHAKE_VERSION,
+                timestamp=kx.timestamp,
+                ephemeral=kx.ephemeral_public,
+                signature=kx.sign_ephemeral(identity.hash_id, peer_hash),
+                public_key=identity.public_bytes(),
+                hash_id=identity.hash_id,
+                name=identity.name,
+                kem=kx.kem_sent,
+                # (Left out when they have it pinned: their beacon said so.)
+                pq_public=None if self.radio_has_our_pq(peer_hash) else kx.pq_public,
+                pq_signature=kx.sign_pq(identity.hash_id, peer_hash),
+                answering=answering,
+            ))
         # An answer names the handshake it answers (its ephemeral key): on a
         # slow radio with retries, an answer to an earlier try must not
         # complete the latest one (the keys would differ and nothing decrypt).
@@ -908,11 +927,42 @@ class ConnectMixin:
         )
         return False
 
+    def _hello_payload(self: MessagingBackend, body: bytes) -> dict[str, Any] | None:
+        """A HANDSHAKE / HANDSHAKE_ACK body as a dict: JSON, or the compact
+        binary form (its post-quantum key, when left out, from our pin)."""
+        if not compact_hello.is_compact(body):
+            try:
+                data = decode_payload(body)
+            except (ValueError, UnicodeDecodeError):
+                return None
+            return data if isinstance(data, dict) else None
+        try:
+            data = compact_hello.decode(body)
+        except ValueError as exc:
+            log.debug("Malformed compact handshake: %s", exc)
+            return None
+        data["_compact"] = True
+        if "pq_public" not in data:
+            peer = self.trusted.get(str(data.get("hash_id", "")).strip().lower())
+            pinned = getattr(peer, "pq_key", "") if peer else ""
+            if not pinned:
+                # They thought we had their key: our next beacon (soon) says we
+                # don't, and their next try carries it.
+                log.info("Compact handshake without a post-quantum key we have — ignored")
+                if self.serial_transport is not None:
+                    self.radio_eager()
+                return None
+            data["pq_public"] = base64.b64encode(bytes.fromhex(pinned)).decode("ascii")
+        return data
+
     async def _handle_handshake(
         self: MessagingBackend, peer_id: str, body: bytes, *, initiator: bool = False
     ) -> None:
         del initiator
-        data = decode_payload(body)
+        data = self._hello_payload(body)
+        if data is None:
+            await self._reject_connection(peer_id)
+            return
         if not self._identity_protocol(data):
             await self._reject_connection(peer_id)
             return
@@ -1022,7 +1072,7 @@ class ConnectMixin:
         try:
             ack = await asyncio.to_thread(
                 self._identity_hello, MessageType.HANDSHAKE_ACK, kx, link.transport, remote_hash,
-                hello.ephemeral,
+                hello.ephemeral, True if data.get("_compact") else None,
             )
             try:
                 await self._send_raw(peer_id, link.transport, ack)
@@ -1046,11 +1096,12 @@ class ConnectMixin:
         """Something they encrypted arrived: they have the session keys."""
         if not link.confirmed:
             link.confirmed = True
+            self._note_session_caps(link.hash_id)  # (our answer reached them)
             await self._complete_handshake(link.hash_id, link.peer_name)
 
     async def _handle_handshake_ack(self: MessagingBackend, peer_id: str, body: bytes) -> None:
-        data = decode_payload(body)
-        if not self._identity_protocol(data):
+        data = self._hello_payload(body)
+        if data is None or not self._identity_protocol(data):
             return
         ident = self._verify_remote_identity(data)
         hello = self._parse_identity_kx(data, ack=True)
@@ -1088,6 +1139,7 @@ class ConnectMixin:
         if self.tcp_transport:
             self.tcp_transport.mark_authenticated(peer_id)
         self.set_link_keys(remote_hash, keys)
+        self._note_session_caps(remote_hash)  # (they answered: they have our key)
         if link.link_up_announced and link.transport == "serial" and self.is_trusted(remote_hash):
             # The answer to a later try re-keyed an existing session: tell
             # them (an encrypted message) that we have these keys too.
@@ -1169,5 +1221,6 @@ class ConnectMixin:
             # The connection it replaces (Tor, internet) isn't needed any more.
             await self.tcp_transport.disconnect(old.transport_peer_id)
         self.set_link_keys(remote_hash, keys)
+        self._note_session_caps(remote_hash)
         log.info("Switched %s to a better path (%s, %s)", remote_hash[:8], transport, address)
         await self._complete_handshake(remote_hash, link.peer_name, from_ack=True)

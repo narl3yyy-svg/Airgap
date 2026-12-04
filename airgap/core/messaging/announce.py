@@ -8,6 +8,7 @@ import time
 from typing import TYPE_CHECKING
 
 from airgap.core.messaging.constants import DISCOVERY_PORT
+from airgap.core.messaging.lan import is_lan_beacon
 from airgap.core.protocol.signed import sign_payload
 from airgap.utils.logging import get_logger
 from airgap.utils.network import on_our_network, primary_ipv4
@@ -264,6 +265,9 @@ class AnnounceMixin:
         if transport != "tcp":
             return  # nobody is discovered over the radio
         src = address.rsplit(":", 1)[0] if ":" in address else address
+        if is_lan_beacon(payload):
+            await self._handle_lan_beacon(src, payload)  # (a contact's private beacon)
+            return
         if not on_our_network(src):
             log.debug("Ignoring an announce from outside our networks (%s)", src)
             return  # discovery stays on our own Wi-Fi/LAN and VPN

@@ -20,6 +20,7 @@ class MessageType(IntEnum):
     ANNOUNCE = 0x10
     ANNOUNCE_ACK = 0x11
     RADIO_BEACON = 0x12  # private "a contact is in range" on a serial radio (beacon.py)
+    LAN_BEACON = 0x13  # …and on the local network (UDP broadcast, lan.py)
     TEXT = 0x20
     FILE_OFFER = 0x30
     FILE_ACCEPT = 0x31

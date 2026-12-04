@@ -106,6 +106,7 @@ def _node_config_from_settings(settings: AppSettings, args: argparse.Namespace) 
         discovery_port=discovery_port,
         strict_ports=True,  # the ports in Settings, never others
         direct_internet=settings.direct_internet,
+        lan_beacons=settings.lan_beacons,
         stun_servers=settings.stun_servers,
         tor_enabled=settings.tor_enabled,
         tor_path=settings.tor_path,
@@ -259,7 +260,8 @@ def migrate_settings(settings: AppSettings, *, android: bool) -> bool:
 async def run_send(args: argparse.Namespace) -> None:
     settings = AppSettings()
     config = NodeConfig(
-        name=args.name, enable_serial=False, announce=False, tcp_port=0, discovery_port=0
+        name=args.name, enable_serial=False, announce=False, lan_beacons=False,
+        tcp_port=0, discovery_port=0,
     )
     node = AirgapNode(config, settings)
     await node.start()

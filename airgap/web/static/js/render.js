@@ -41,6 +41,7 @@ export function fillSettingsForm(settings) {
   setSelectValue("set-retention", settings.message_retention_preset || "1m");
   setInputValue("set-incoming", settings.incoming_files_dir || "");
   setCheckbox("set-direct-internet", settings.direct_internet !== false);
+  setCheckbox("set-lan-beacons", settings.lan_beacons !== false);
   setInputValue("set-stun-servers", settings.stun_servers || "");
   setCheckbox("set-tor-enabled", settings.tor_enabled !== false);
   setCheckbox("set-shrink-photos", !!settings.shrink_photos);

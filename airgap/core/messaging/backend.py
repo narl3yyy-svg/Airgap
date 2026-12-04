@@ -19,6 +19,7 @@ from airgap.core.messaging.announce import AnnounceMixin
 from airgap.core.messaging.connect import ConnectMixin
 from airgap.core.messaging.constants import COMPRESS_THRESHOLD, DISCOVERY_PORT
 from airgap.core.messaging.groups import GroupMixin
+from airgap.core.messaging.lan import LanMixin
 from airgap.core.messaging.links import PeerLink, PeerLinkMixin
 from airgap.core.messaging.media_lane import MediaLaneMixin
 from airgap.core.messaging.models import ChatMessage, FileTransfer
@@ -105,6 +106,7 @@ class NodeConfig:
     serial_port: str = ""
     serial_baud: int = 115200
     announce: bool = False
+    lan_beacons: bool = True  # private beacons: contacts on this network found at once
     lan_ip: str = ""
     incoming_dir: str = ""
     message_retention_hours: int = 720
@@ -124,6 +126,7 @@ class MessagingBackend(
     PunchMixin,
     MediaLaneMixin,
     RadioMixin,
+    LanMixin,
     TorMixin,
     SyncMixin,
 ):
@@ -175,6 +178,7 @@ class MessagingBackend(
         self._init_punch()
         self._init_media_lanes()
         self._init_radio()
+        self._init_lan()
         self._init_tor()
         self._init_pairing()
         self._init_groups()
@@ -247,6 +251,10 @@ class MessagingBackend(
         # (Nothing is announced automatically: devices are found by hand only.)
         await self.start_ping_loop()
         self._ping_tasks.append(asyncio.create_task(self.radio_loop()))
+        if self.tcp_transport:
+            # Contacts on this Wi-Fi/LAN: found at once, even at a new address.
+            self.lan_eager()
+            self._ping_tasks.append(asyncio.create_task(self.lan_loop()))
         self.start_progress_ticker()
         await self.start_call_relay()
         if self.tcp_transport:
@@ -276,6 +284,7 @@ class MessagingBackend(
         await self.stop_tor()
         await self.stop_announce_loop()
         await self.stop_ping_loop()
+        self.stop_lan()
         for task in list(self._reconnect_tasks.values()):
             task.cancel()
         if self._reconnect_tasks:

@@ -310,7 +310,12 @@
 <select id="set-lan-ip"></select>
 <small>Which of your addresses to advertise. "Auto" is right unless you have several networks.</small>
 </label>
-<small class="field-hint">Devices are only found by hand: press Announce (or Find by IP) and, for the next 10 minutes, devices on your Wi-Fi or VPN that also pressed Announce can see your name and ID. Airgap never scans or announces by itself.</small>
+<label class="field checkbox-field">
+<input type="checkbox" id="set-lan-beacons" />
+<span>Reconnect to contacts on this network at once</span>
+</label>
+<small class="field-hint">While a contact isn't connected, Airgap sends a short signal on your Wi-Fi that only your contacts can recognise, so you connect in a moment even if their address changed. Others on the network see only that an Airgap device is there, never who.</small>
+<small class="field-hint">New devices are only found by hand: press Announce (or Find by IP) and, for the next 10 minutes, devices on your Wi-Fi or VPN that also pressed Announce can see your name and ID. Airgap never shows your name or ID to anyone by itself.</small>
 </fieldset>
 <button type="button" class="action-btn" id="btn-network-viz">Network map</button>
 <details class="edit-advanced">

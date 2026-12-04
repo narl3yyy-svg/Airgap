@@ -111,6 +111,9 @@ class AppSettings:
     # Direct connections across networks (hole punching). Shares your public
     # address with your contacts (only them, inside the encrypted session).
     direct_internet: bool = True
+    # Contacts on this Wi-Fi/LAN found at once, even at a new address: a
+    # private beacon only contacts can read, while one isn't connected.
+    lan_beacons: bool = True
     # STUN servers for direct UDP connections ("host:port, ..."; empty =
     # Google's and Cloudflare's public ones). They learn your IP address.
     stun_servers: str = ""

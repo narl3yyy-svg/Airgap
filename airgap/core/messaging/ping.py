@@ -118,8 +118,10 @@ class PingMixin:
                     self.udp.forget_mapping()  # (asked again when a contact needs it)
                 await self.addresses_changed()
                 if ips - last:
-                    # A network came up (VPN connected, new Wi-Fi): try contacts now.
+                    # A network came up (VPN connected, new Wi-Fi): try contacts now,
+                    # and find those on it (at whatever address they have there).
                     self._net_changed_tick = self._ping_tick
+                    self.lan_eager()
                     self.connect_known_contacts()
             last = ips
 

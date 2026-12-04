@@ -137,6 +137,9 @@ class AirgapNode:
         self.config.serial_baud = settings.serial_baud
         direct_changed = self.config.direct_internet != settings.direct_internet
         self.config.direct_internet = settings.direct_internet
+        if settings.lan_beacons and not self.config.lan_beacons:
+            self.backend.lan_eager()
+        self.config.lan_beacons = settings.lan_beacons
         tor_changed = (
             self.config.tor_enabled != settings.tor_enabled
             or self.config.tor_path != settings.tor_path

@@ -1,5 +1,44 @@
 # Airgap Release Notes
 
+## v0.19.5 (2026-12-03)
+
+### Contacts on the same Wi-Fi connect at once
+- **Airgap now finds your contacts on the same Wi-Fi or LAN by itself, in
+  under a second**, even when their address has changed (a new Wi-Fi, a
+  router that handed out a new address, a phone that roamed). Before, a
+  contact at a new address could only be reached over Tor, and not at all
+  without internet.
+- While a contact isn't connected, Airgap sends a short private signal on
+  your network that only your contacts can recognise. Others on the network
+  see only that an Airgap device is there, never who. It stops as soon as
+  every contact is connected, and never goes out on mobile data.
+- A contact connected over Tor or the serial radio moves to the Wi-Fi as
+  soon as you're both on it.
+- Turn it off in *Settings → Network → Reconnect to contacts on this network
+  at once*.
+
+### Faster serial radio connections
+- **Connecting over a serial radio takes about a third less time** the
+  first time, and **reconnecting takes about half**: the handshake is now
+  sent in a compact binary form (~6.6 KB instead of ~9 KB), and once two
+  contacts have met, their post-quantum keys aren't sent again (~4.6 KB).
+  Same keys, same signatures, same security; older versions still connect
+  as before.
+- The first beacon goes out within a second of the radio opening, beacons
+  wait while the other side is talking, and the radio is checked every
+  quarter second.
+
+| Radio (57,600 baud) | Connect before | Connect now | Reconnect now |
+|---|---|---|---|
+| Cable | 5.9 s | 3.8 s | 1.8 s |
+| SiK telemetry radio | 6.6 s | 4.5 s | 2.4 s |
+| LoRa | 23 s | 11.6 s | 9.4 s |
+| Noisy link | 8.6 s | 6.8 s | 3.9 s |
+
+### Fixes
+- A radio handshake whose answer was lost on the air no longer leaves the
+  answering side thinking the other one has its keys.
+
 ## v0.19.4 (2026-12-03)
 
 ### Updates install themselves (Windows, macOS, Linux)

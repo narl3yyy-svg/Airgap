@@ -99,7 +99,15 @@ async def run(radio: str, kb: int, *, hotplug: bool = False, seed: int = 7) -> d
         stats = a.serial_transport.link_stats() if a.serial_transport else {}
         out["resent"] = stats.get("resent")
         out["air"] = bridge.stats()[PORTS[0]]
-        del ah
+        # Both lose the session (an app restart): back with the keys pinned.
+        a.remove_link(bh)
+        b.remove_link(ah)
+        await asyncio.sleep(1.5)
+        t0 = time.monotonic()
+        await a.radio_tick(now_open=True)
+        await b.radio_tick(now_open=True)
+        ok = await wait_for(lambda: on_radio(a, b) and on_radio(b, a), 180)
+        out["reconnect_s"] = round(time.monotonic() - t0, 1) if ok else None
         return out
     finally:
         await a.stop()

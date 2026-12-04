@@ -110,6 +110,7 @@ export function settingsPayload(prefix) {
     incoming_files_dir: $(`#${prefix}-incoming`)?.value.trim() || "",
     lan_ip: $(`#${prefix}-lan-ip`)?.value || "",
     direct_internet: $("#set-direct-internet")?.checked ?? true,
+    lan_beacons: $("#set-lan-beacons")?.checked ?? true,
     stun_servers: ($("#set-stun-servers")?.value || "").trim(),
     tor_enabled: $("#set-tor-enabled")?.checked ?? true,
     shrink_photos: $("#set-shrink-photos")?.checked || false,

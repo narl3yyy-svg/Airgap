@@ -442,3 +442,64 @@ def test_settings_say_why_the_radio_stays_quiet(tmp_path, monkeypatch) -> None: 
     monkeypatch.setattr(a, "_tcp_peer_on_lan", lambda pid: True)
     reasons = a._radio_reasons()
     assert reasons["radio_on_lan"] == ["Cat"] and reasons["radio_calls"] == 0
+
+
+# ── The compact handshake on the radio ──
+
+
+def _record_compact(monkeypatch: Any) -> list[bool]:
+    """Every compact handshake sent: True if it carried the post-quantum key."""
+    from airgap.core.protocol import compact_hello
+
+    sent: list[bool] = []
+    real = compact_hello.encode
+
+    def encode(**kw: Any) -> bytes:
+        sent.append(kw.get("pq_public") is not None)
+        return real(**kw)
+
+    monkeypatch.setattr(compact_hello, "encode", encode)
+    return sent
+
+
+@pytest.mark.slow
+async def test_radio_handshakes_are_compact_and_skip_a_pinned_pq_key(
+    radios: tuple[MessagingBackend, MessagingBackend], monkeypatch: Any
+) -> None:
+    sent = _record_compact(monkeypatch)
+    a, b = radios
+    _befriend(a, b)
+    _befriend(b, a)
+    ah, bh = a.identities["tcp"].hash_id, b.identities["tcp"].hash_id
+    assert await a.send_radio_beacon()
+    assert await wait_for(lambda: _on_radio(a, b) and _on_radio(b, a), timeout=60)
+    assert sent and all(sent)  # first meeting: the keys go along
+    assert a.trusted.get(bh).pq_key and b.trusted.get(ah).pq_key  # …and are pinned
+    assert await wait_for(lambda: not a._radio_dialing and not b._radio_dialing)
+
+    # Both lose the session (restarted); next time the pinned keys stay home.
+    a.remove_link(bh)
+    b.remove_link(ah)
+    sent.clear()
+    await asyncio.sleep(1.1)  # (a newer beacon than the last one heard)
+    await a.send_radio_beacon()  # (unless they're already reconnecting by themselves)
+    assert await wait_for(lambda: _on_radio(a, b) and _on_radio(b, a), timeout=60)
+    assert sent and not any(sent)
+    await a.send_message(bh, "pinned")
+    assert await wait_for(
+        lambda: any(m["text"] == "pinned" for m in b.get_messages()), timeout=30)
+
+
+@pytest.mark.slow
+async def test_an_older_version_without_the_compact_handshake_still_connects(
+    radios: tuple[MessagingBackend, MessagingBackend], monkeypatch: Any
+) -> None:
+    sent = _record_compact(monkeypatch)
+    a, b = radios
+    for node in radios:  # (as if neither beacon said it understands it)
+        monkeypatch.setattr(node, "radio_compact", lambda hash_id: False)
+    _befriend(a, b)
+    _befriend(b, a)
+    assert await a.send_radio_beacon()
+    assert await wait_for(lambda: _on_radio(a, b) and _on_radio(b, a), timeout=60)
+    assert sent == []  # JSON both ways

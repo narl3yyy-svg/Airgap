@@ -20,6 +20,7 @@ def make_node(tmp_path: Path, name: str, **cfg: object) -> MessagingBackend:
     # (The app always refuses calls and files from unverified contacts; most
     # tests skip the safety-number step. test_verified_only.py covers it.)
     cfg.setdefault("verified_only", False)
+    cfg.setdefault("lan_beacons", False)  # (tests_lan.py turns them on; never onto the real LAN)
     try:
         config = NodeConfig(
             name=name,

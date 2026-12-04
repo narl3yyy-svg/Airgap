@@ -46,8 +46,10 @@ log = get_logger(__name__)
 RADIO_BEACON_EVERY = 30.0  # while a contact we have no session with may be in range…
 RADIO_BEACON_EAGER = 4.0  # …and this often for RADIO_EAGER_FOR after the radio opens or a
 RADIO_EAGER_FOR = 90.0  # radio session drops (each time ±30 %: two phones never stay in step)
-RADIO_TICK = 1.0  # the radio loop: beacons, dialing
-RADIO_WATCHDOG_EVERY = 2  # ticks: an adapter plugged in is noticed within ~2 s
+RADIO_TICK = 0.25  # the radio loop: beacons, dialing (a beacon goes out when it's due)
+RADIO_WATCHDOG_EVERY = 8  # ticks: an adapter plugged in is noticed within ~2 s
+RADIO_FIRST_BEACON = (0.1, 0.8)  # s after the radio opens (random: two radios never in step)
+RADIO_LINE_BUSY = 0.5  # s: a packet came in this recently, a message is arriving: beacon later
 RADIO_REPLY_EVERY = 5.0  # answer beacons at most this often
 RADIO_NEAR_FOR = 120.0  # a contact counts as in range this long after its last beacon
 RADIO_DIAL_GRACE = 45.0  # the higher hash dials too when the lower one hasn't by then
@@ -87,6 +89,9 @@ class RadioMixin:
         self._radio_beacon_due = 0.0  # monotonic time of the next beacon
         self._radio_eager_until = 0.0
         self._radio_replied_at = 0.0
+        # hash -> (understands the compact handshake, has our post-quantum key),
+        # from the newest beacon naming us (radio or local network).
+        self._beacon_caps: dict[str, tuple[bool, bool]] = {}
 
     # ── State ──
 
@@ -106,6 +111,48 @@ class RadioMixin:
             return None
         self._radio_keys[hash_id] = (peer.public_key, key)
         return key
+
+    def radio_compact(self: MessagingBackend, hash_id: str) -> bool:
+        """The contact understands the compact handshake (its beacon said so)."""
+        return self._beacon_caps.get(hash_id, (False, False))[0]
+
+    def radio_has_our_pq(self: MessagingBackend, hash_id: str) -> bool:
+        """The contact has our post-quantum identity key pinned (its beacon said so)."""
+        return self._beacon_caps.get(hash_id, (False, False))[1]
+
+    def _beacon_keys(self: MessagingBackend, hashes: list[str]) -> tuple[list[bytes], list[bytes]]:
+        """Pair keys for a beacon naming ``hashes``, and the ones whose
+        post-quantum key we have pinned (the "pinned" tags)."""
+        keys: list[bytes] = []
+        pinned: list[bytes] = []
+        for hash_id in hashes:
+            key = self._radio_key(hash_id)
+            if not key:
+                continue
+            keys.append(key)
+            peer = self.trusted.get(hash_id)
+            if peer and peer.pq_key:
+                pinned.append(key)
+        return keys, pinned
+
+    def _note_session_caps(self: MessagingBackend, hash_id: str) -> None:
+        """The contact has our post-quantum key pinned now, whatever an older
+        beacon said: it answered our handshake, or something it encrypted
+        after our answer arrived (an answer alone may be lost on the air)."""
+        compact = self._beacon_caps.get(hash_id, (False, False))[0]
+        self._beacon_caps[hash_id] = (compact, True)
+
+    def _note_beacon_caps(self: MessagingBackend, hash_id: str, heard: Any, key: bytes) -> None:
+        self._beacon_caps[hash_id] = (bool(heard.compact), bool(heard.pinned(key)))
+
+    def _radio_line_busy(self: MessagingBackend) -> bool:
+        """Packets are coming in right now (a handshake, a file piece): a beacon
+        would only wait behind them, or collide on a radio without its own MAC."""
+        transport = self.serial_transport
+        if transport is None:
+            return False
+        last_rx = float(transport.link_stats().get("last_rx") or 0.0)
+        return time.time() - last_rx < RADIO_LINE_BUSY
 
     def radio_alive(self: MessagingBackend, window: float = RADIO_ALIVE_WINDOW) -> bool:
         """The radio delivered a good packet in the last ``window`` seconds
@@ -194,10 +241,12 @@ class RadioMixin:
             return False
         if self._radio_dialing or self._radio_handshake_pending():
             return False  # it would go out after the handshake, naming them stale
-        keys = [k for k in (self._radio_key(h) for h in self._radio_wanted()) if k]
+        keys, pinned = self._beacon_keys(self._radio_wanted())
         if not keys and not force:
             return False
-        packet = build_header(MessageType.RADIO_BEACON, body=beacon.build(keys, reply=reply))
+        packet = build_header(
+            MessageType.RADIO_BEACON, body=beacon.build(keys, reply=reply, pinned=pinned)
+        )
         await transport.broadcast(packet)  # (once, unacknowledged: maybe nobody listens)
         self._radio_beacon_at = time.monotonic()
         log.debug("Radio beacon sent (%d contact tag(s)%s)", len(keys), ", answer" if reply else "")
@@ -211,7 +260,7 @@ class RadioMixin:
         now = time.monotonic()
         self._radio_eager_until = now + RADIO_EAGER_FOR
         self._radio_beacon_due = min(
-            self._radio_beacon_due or now + 2.0, now + random.uniform(0.2, 1.5)
+            self._radio_beacon_due or now + 2.0, now + random.uniform(*RADIO_FIRST_BEACON)
         )
 
     async def radio_loop(self: MessagingBackend) -> None:
@@ -234,7 +283,9 @@ class RadioMixin:
         if now_open:
             self.radio_eager()
         now = time.monotonic()
-        if now >= self._radio_beacon_due:
+        if now >= self._radio_beacon_due and self._radio_line_busy():
+            self._radio_beacon_due = now + random.uniform(0.5, 1.0)  # (after what's arriving)
+        elif now >= self._radio_beacon_due:
             eager = now < self._radio_eager_until
             every = RADIO_BEACON_EAGER if eager else RADIO_BEACON_EVERY
             self._radio_beacon_due = now + every * random.uniform(0.7, 1.3)
@@ -244,7 +295,7 @@ class RadioMixin:
                 log.debug("Radio beacon not sent: %s", exc)
         for hash_id in list(self._radio_waiting):
             if self.radio_contact_near(hash_id):
-                self._maybe_dial_radio(hash_id)
+                self._maybe_dial_radio(hash_id, quiet=True)
             else:
                 self._radio_waiting.pop(hash_id, None)
 
@@ -255,12 +306,13 @@ class RadioMixin:
         self._radio_seen[heard.head] = None
         while len(self._radio_seen) > 256:
             self._radio_seen.popitem(last=False)
-        named = [
-            peer.hash_id
-            for peer in self.trusted.list_peers()
-            if (key := self._radio_key(peer.hash_id)) and heard.names(key)
-            and heard.timestamp > self._radio_newest.get(peer.hash_id, 0)
-        ]
+        named = []
+        for peer in self.trusted.list_peers():
+            key = self._radio_key(peer.hash_id)
+            newest = self._radio_newest.get(peer.hash_id, 0)
+            if key and heard.names(key) and heard.timestamp > newest:
+                named.append(peer.hash_id)
+                self._note_beacon_caps(peer.hash_id, heard, key)
         for hash_id in named:
             self._radio_newest[hash_id] = heard.timestamp
         if not named:
@@ -370,9 +422,10 @@ class RadioMixin:
 
     # ── Connecting ──
 
-    def _maybe_dial_radio(self: MessagingBackend, hash_id: str) -> None:
+    def _maybe_dial_radio(self: MessagingBackend, hash_id: str, *, quiet: bool = False) -> None:
         if hash_id in self._radio_dialing or self.serial_transport is None:
-            log.debug("Radio dial to %s: already dialing", hash_id[:8])
+            if not quiet:
+                log.debug("Radio dial to %s: already dialing", hash_id[:8])
             return
         link = self.get_link(hash_id)
         if self._beats_radio(link):
@@ -382,7 +435,8 @@ class RadioMixin:
             return  # on the radio already, or on the same Wi-Fi/LAN
         waiting = time.monotonic() - self._radio_waiting.get(hash_id, time.monotonic())
         if self._me_hash() > hash_id and waiting < RADIO_DIAL_GRACE:
-            log.debug("Radio dial to %s: their turn (%.1f s)", hash_id[:8], waiting)
+            if not quiet:
+                log.debug("Radio dial to %s: their turn (%.1f s)", hash_id[:8], waiting)
             return  # they dial first
         self._radio_dialing.add(hash_id)
         spawn(self._dial_radio(hash_id))

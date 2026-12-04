@@ -119,6 +119,8 @@ class PeerLinkMixin:
         link = self._links.pop(hash_id, None)
         if link:
             self._peer_id_to_hash.pop(link.transport_peer_id, None)
+            if link.up and self.tcp_transport is not None:
+                self.lan_eager()  # (they may be back on this network in a moment)
             if link.up and self.serial_transport is not None:
                 # A session ended (Wi-Fi off, out of range): if the contact is
                 # in radio range, find out now rather than at the next beacon.
