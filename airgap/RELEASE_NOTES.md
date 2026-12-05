@@ -1,5 +1,21 @@
 # Airgap Release Notes
 
+## v0.20.2 (2026-12-04)
+
+### Updates install on Linux again
+- **"The update wasn't installed (no permission given)" without ever
+  asking for your password.** On a Wayland desktop (KDE Plasma, GNOME)
+  Airgap starts itself once more as an X11 window, and the way it did that
+  started the new copy with "no new privileges" set: a process like that can
+  never open the system's password prompt, so the installer was refused
+  at once. Airgap now restarts itself as an ordinary process (also after an
+  update and when a newer version is opened), and the password prompt
+  comes up as it should.
+- **This one update needs installing by hand** (the copy you run now still
+  has the problem): `./install.sh`, or
+  `sudo apt install ./Airgap-0.20.2-linux-amd64.deb`. Updates after it
+  install from inside Airgap again.
+
 ## v0.20.1 (2026-12-04)
 
 ### Voice over a radio, out in the field

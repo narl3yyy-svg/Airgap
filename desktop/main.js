@@ -30,7 +30,7 @@ if (process.platform === "linux"
     && process.env.AIRGAP_X11_RELAUNCH !== "1"
     && !process.argv.some((a) => a.startsWith("--ozone-platform"))) {
   process.env.AIRGAP_X11_RELAUNCH = "1";
-  app.relaunch({ args: [...process.argv.slice(1), "--ozone-platform=x11"] });
+  relaunchSelf(["--ozone-platform=x11"]);
   app.exit(0);
   return;  // (nothing else in this copy: not even the single-instance lock)
 }
@@ -77,7 +77,7 @@ if (!app.requestSingleInstanceLock({ version: app.getVersion() })) {
       log(`Airgap ${theirs} was opened while ${app.getVersion()} runs: restarting into it`);
       quitting = true;
       stopBackend().then(() => {
-        app.relaunch();
+        relaunchSelf();
         app.exit(0);
       });
       return;
@@ -199,7 +199,7 @@ function startBackend() {
       // tray): start the new app, main process included.
       log("Restarting into the installed update");
       quitting = true;
-      app.relaunch();
+      relaunchSelf();
       app.exit(0);
       return;
     }
@@ -632,9 +632,23 @@ async function quitFor(then) {
     await then();
   } catch (e) {
     log(`Couldn't start the update: ${e.message}`);
-    app.relaunch();
+    relaunchSelf();
   }
   app.exit(0);
+}
+
+/** Start this app again once this copy has quit, with ``extra`` arguments.
+ * On Linux as an ordinary process (updater.relaunchCommand says why). */
+function relaunchSelf(extra = []) {
+  const args = [...process.argv.slice(1), ...extra];
+  if (process.platform === "linux") {
+    const { cmd, args: cmdArgs } = updater.relaunchCommand(process.pid, process.execPath, args);
+    try {
+      spawn(cmd, cmdArgs, { detached: true, stdio: "ignore" }).unref();
+      return;
+    } catch (_) { /* (no /bin/sh?) Electron's own way, then */ }
+  }
+  app.relaunch({ args });
 }
 
 /** Start a program on its own (it outlives Airgap); resolves once it runs. */
@@ -685,7 +699,7 @@ async function installUpdate(version) {
       return { ok: false, message: result.message };
     }
     log("Update installed: starting the new version");
-    await quitFor(() => app.relaunch());
+    await quitFor(() => relaunchSelf());
     return { ok: true };
   } catch (e) {
     log(`Update failed: ${e.message}`);

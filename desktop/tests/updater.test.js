@@ -200,6 +200,23 @@ function sign(key, data, trusted = "timestamp:1\tfile:SHA256SUMS\tprehashed") {
     fs.rmSync(root, { recursive: true, force: true });
   }
 
+  if (process.platform !== "win32") {
+    await test("Linux: the app starts again only once the old copy has quit", async () => {
+      const { spawn: spawnChild } = require("child_process");
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "airgap-relaunch-"));
+      const mark = path.join(root, "started");
+      const old = spawnChild("/bin/sh", ["-c", "sleep 0.6"]);
+      const { cmd, args } = u.relaunchCommand(old.pid, "/usr/bin/touch", [mark]);
+      assert.strictEqual(cmd, "/bin/sh");
+      const child = spawnChild(cmd, args, { stdio: "ignore" });
+      await new Promise((r) => setTimeout(r, 300));
+      assert.ok(!fs.existsSync(mark), "started while the old copy still ran");
+      await new Promise((r) => child.on("close", r));
+      assert.ok(fs.existsSync(mark), "never started");
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+  }
+
   console.log(failed ? `${failed} FAILED` : "UPDATER TESTS PASSED");
   process.exitCode = failed ? 1 : 0;
 })();

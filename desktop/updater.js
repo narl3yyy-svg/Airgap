@@ -262,6 +262,21 @@ function macSwap(pid, staged, bundle, open = "/usr/bin/open") {
   return { cmd: "/bin/sh", args: ["-c", script, "airgap-update", String(pid), staged, bundle, open] };
 }
 
+/** Linux: the command that starts this app again once this copy (``pid``)
+ * has quit (waiting up to a minute), as an ordinary process. Not
+ * app.relaunch(): Chromium starts that copy with "no new privileges" set,
+ * and such a process can never run pkexec, the password prompt that
+ * installs an update (every in-app update failed at once, "no permission
+ * given", without asking). */
+function relaunchCommand(pid, execPath, args) {
+  const script = [
+    'i=0; while kill -0 "$1" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done',
+    'shift',
+    'exec "$@"',
+  ].join("\n");
+  return { cmd: "/bin/sh", args: ["-c", script, "airgap-relaunch", String(pid), execPath, ...args] };
+}
+
 /** Linux: install the .deb with apt (pkexec asks for your password). */
 async function installDeb(spawn, deb) {
   const apt = fs.existsSync("/usr/bin/apt-get");
@@ -285,6 +300,7 @@ module.exports = {
   installKind,
   macAppBundle,
   macSwap,
+  relaunchCommand,
   sha256File,
   stageMacUpdate,
   verifiedInstaller,
