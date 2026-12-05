@@ -270,6 +270,7 @@ See [airgap/RELEASE_NOTES.md](airgap/RELEASE_NOTES.md) (0.18) and [docs/RELEASE_
 - [x] Serial on both devices → the radio, off on one → Wi-Fi/mobile data (each tells the other); Settings no longer undoes unsaved changes; Save all as one .lode/.zip; no flicker while sending photos; radio code rewritten around one rule (0.20.0)
 - [x] Voice over a lossy radio: loss reports riding along, a spare copy of the previous packet from 8 % loss; a damaged packet or a lost answer no longer stalls the link; Settings → Serial redesigned with live status per contact (0.20.1)
 - [x] In-app updates on Linux install again (the app restarts itself as an ordinary process, so the password prompt can open) (0.20.3)
+- [x] Smooth screen sharing up to 120 fps; bitrate and frame rate follow the connection (up to 30 Mbit/s on the same Wi-Fi, 8 over the internet) (0.20.4)
 
 **Next**
 

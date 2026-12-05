@@ -169,6 +169,9 @@ async def main() -> None:
                     help="no UDP lane for media on the TCP link (as up to 0.18.9)")
     ap.add_argument("--electron", default=os.environ.get("ELECTRON", "electron"))
     ap.add_argument("--port", type=int, default=8790)
+    ap.add_argument("--relay-ip", default=os.environ.get("BENCH_RELAY_IP", ""),
+                    help="an address of this machine the browser reaches the relays at "
+                         "(when the app can't see the interfaces itself: a network namespace)")
     ap.add_argument("--out", default="")
     ap.add_argument("--label", default="")
     args = ap.parse_args()
@@ -229,6 +232,10 @@ async def main() -> None:
     async def ice(r: web.Request) -> web.Response:
         side = r.query.get("side")
         node, peer = (a, bh) if side == "a" else (b, ah)
+        if args.relay_ip and node.call_relay is not None:
+            await node.call_relay.ensure_interface_endpoints([args.relay_ip])
+            node.call_relay._is_local = (  # type: ignore[method-assign]
+                lambda ip: ip == args.relay_ip or ip.startswith("127."))
         return web.json_response(await node.call_ice_config(peer))
 
     async def post_result(r: web.Request) -> web.Response:

@@ -577,8 +577,8 @@ async def test_voice_crosses_the_radio_in_compact_packets(
     config = await a.call_ice_config(bh)
     assert config is not None and config["narrow"] is True
     assert config["radio"]["voice"] is not None and config["radio"]["video"] is None
-    assert a.call_link_plan(bh) == {"narrow": True, "radio": config["radio"]}
-    assert a.call_link_plan("0" * 32) == {"narrow": False}
+    assert a.call_link_plan(bh) == {"narrow": True, "radio": config["radio"], "path": "serial"}
+    assert a.call_link_plan("0" * 32) == {"narrow": False, "path": "internet"}
     # The browsers' key exchange (too big for a radio packet) goes like a
     # message, and its copies (a browser resends after 1, 2, 4… s) don't.
     heard.clear()

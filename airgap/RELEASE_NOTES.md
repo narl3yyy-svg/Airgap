@@ -1,5 +1,26 @@
 # Airgap Release Notes
 
+## v0.20.4 (2026-12-04)
+
+### Smooth screen sharing, up to 120 frames a second
+- **A game or a video on a shared screen plays smoothly.** Screen sharing
+  was held to 15 frames a second at 2 Mbit/s and tuned for sharp text:
+  anything moving looked like a slide show on the other side. It is now
+  smooth first: up to 1080p at up to 120 frames a second.
+- **It follows the connection.** Up to 30 Mbit/s on the same Wi-Fi, LAN or
+  VPN, up to 8 Mbit/s over the internet; and while you share, every two
+  seconds the frame rate follows what the connection measurably carries
+  (WebRTC's own estimate), so each frame keeps enough detail: a busy Wi-Fi
+  gets fewer frames, not a blurrier picture. Moving to the same Wi-Fi during
+  a call raises the ceiling by itself.
+- **Slow connections keep text sharp.** Where a connection is too slow for
+  motion, the screen goes as sharp text at up to 15 frames a second, as
+  before. Over a serial line fast enough for video, its own plan applies.
+- In our tests, Airgap's relay carried about 13 Mbit/s each way for about
+  a quarter of one CPU core, with no loss. How many frames reach the other
+  side also depends on how fast your computer captures the screen, and it
+  shows at most its own screen's refresh rate.
+
 ## v0.20.3 (2026-12-04)
 
 (There is no 0.20.2: it was tagged but never published.)

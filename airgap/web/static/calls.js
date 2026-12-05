@@ -30,7 +30,6 @@ import * as tuning from "./call_tuning.js";
   const CONNECT_TIMEOUT_MS = 45000;
   const RADIO_CONNECT_TIMEOUT_MS = 90000;  // call setup over a radio is slow
   const LINK_CHECK_MS = 4000;  // a call asks this often whether its session moved to the radio
-  const SCREEN_BITRATE = 2_000_000;  // bit/s: a shared screen (sharp at 1080p, 15 fps)
 
   const call = {
     id: null,
@@ -60,6 +59,9 @@ import * as tuning from "./call_tuning.js";
     linkTimer: null,
     connectTimer: null,
     sharing: false,      // sending the screen instead of the camera
+    path: "internet",    // how the node reaches the contact: "lan" | "internet" | "serial"
+    screenTimer: null,   // while sharing: the frame rate follows the connection
+    screenKey: "",
   };
   // Screen sharing needs getDisplayMedia: desktop browsers and the desktop
   // app, not Android's WebView.
@@ -192,7 +194,8 @@ import * as tuning from "./call_tuning.js";
   /** The RTCPeerConnection part of the ICE config, whether the contact is
    *  reached over a serial radio, and what that radio carries. */
   function splitIceConfig(cfg) {
-    const { narrow, radio, ...rtc } = cfg || {};
+    const { narrow, radio, path, ...rtc } = cfg || {};
+    if (path) call.path = path;  // (what a shared screen may send: screenPlan)
     return { rtc, narrow: !!narrow, radio: narrow ? (radio || null) : null };
   }
 
@@ -276,6 +279,10 @@ import * as tuning from "./call_tuning.js";
       return;
     }
     if (pc !== call.pc) return;
+    if (cfg.path && cfg.path !== call.path) {
+      call.path = cfg.path;  // (e.g. moved from the internet to the same Wi-Fi)
+      call.screenKey = "";
+    }
     if (await linkChanged(!!cfg.narrow, cfg.radio || null) && call.role === "caller") restartIce({ ice: false });
   }
 
@@ -446,18 +453,15 @@ import * as tuning from "./call_tuning.js";
    * replaced, no renegotiation), so a video call can switch camera <-> screen
    * at any time; the other side just sees a different picture. */
   async function openScreen() {
-    // At most 1080p and 15 frames a second: a full 4K desktop at 30 fps is
-    // far more than a call's connection carries, and the picture froze or
-    // never arrived on the other side.
+    // Up to 1080p and 120 frames a second; how much of that goes out
+    // follows the connection (tuning.screenPlan, retuneScreen).
     const stream = await navigator.mediaDevices.getDisplayMedia({
-      video: {
-        width: { max: 1920 }, height: { max: 1080 }, frameRate: { ideal: 12, max: 15 },
-      },
+      video: tuning.screenCaptureConstraints(),
       audio: false,
     });
     const track = stream.getVideoTracks()[0];
     if (!track) throw new Error("No screen was picked");
-    track.contentHint = "detail";  // (sharp text over smooth motion)
+    track.contentHint = "motion";  // (smooth first; sharp text on a slow link: screenPlan)
     return track;
   }
 
@@ -496,24 +500,34 @@ import * as tuning from "./call_tuning.js";
     }
   }
 
-  /** Keep the screen inside what the connection carries: a cap on the rate,
-   *  and frames dropped before the picture is made blurry (text stays sharp). */
-  async function tuneVideoSender(sender, screen) {
+  /** The camera's encoder settings, or a shared screen's (as smooth as the
+   *  connection carries: tuning.screenPlan). */
+  async function tuneVideoSender(sender, screen, available = 0) {
     if (!sender?.getParameters) return;
     if (!screen) {
       await tuning.tuneCameraSender(sender);
       return;
     }
-    try {
-      const params = sender.getParameters();
-      params.encodings = params.encodings?.length ? params.encodings : [{}];
-      params.encodings.forEach((e) => {
-        e.maxBitrate = SCREEN_BITRATE;
-        e.maxFramerate = 15;
-      });
-      params.degradationPreference = "maintain-resolution";
-      await sender.setParameters(params);
-    } catch (_) { /* older WebView: the browser's own limits apply */ }
+    await tuning.tuneScreenSender(sender, screenPlanFor(available));
+  }
+
+  function screenPlanFor(available) {
+    return tuning.screenPlan(call.narrow ? "serial" : call.path, available, call.radio?.video || null);
+  }
+
+  /** While sharing: every 2 s, the frame rate follows what the connection
+   *  carries now (WebRTC's own measurement), up to 120 a second. */
+  async function retuneScreen() {
+    if (!call.sharing || !call.pc) return;
+    const available = await tuning.availableOutgoing(call.pc);
+    const plan = screenPlanFor(available);
+    const key = `${plan.contentHint}:${plan.maxBitrate}:${plan.maxFramerate}`;
+    if (key === call.screenKey) return;
+    call.screenKey = key;
+    await tuning.tuneScreenSender(videoSender(), plan);
+    for (const leg of legs.values()) {
+      await tuning.tuneScreenSender(videoSenderOf(leg.pc), plan);
+    }
   }
 
   async function useVideoTrack(track, { screen = false } = {}) {
@@ -529,6 +543,7 @@ import * as tuning from "./call_tuning.js";
       call.local.addTrack(track);
     }
     try { await sender?.replaceTrack(track || null); } catch (_) { /* keeps the old sender state */ }
+    call.screenKey = "";  // (a new picture: the next retune applies in full)
     if (track) await tuneVideoSender(sender, screen);
     for (const leg of legs.values()) {  // (everyone else in a group call sees it too)
       const ls = videoSenderOf(leg.pc);
@@ -857,6 +872,8 @@ import * as tuning from "./call_tuning.js";
     call.healthTimer = setInterval(keepMediaGoing, 2000);
     clearInterval(call.linkTimer);
     call.linkTimer = setInterval(checkLink, LINK_CHECK_MS);
+    clearInterval(call.screenTimer);
+    call.screenTimer = setInterval(retuneScreen, 2000);
     clearInterval(call.clockTimer);
     call.clockTimer = setInterval(() => {
       const s = Math.floor((Date.now() - call.startedAt) / 1000);
@@ -872,6 +889,8 @@ import * as tuning from "./call_tuning.js";
     clearInterval(call.healthTimer);
     clearInterval(call.latencyTimer);
     clearInterval(call.linkTimer);
+    clearInterval(call.screenTimer);
+    call.screenKey = "";
     tuning.useCamera(null);
     $("#call-latency")?.classList.add("hidden");
     try { call.pc?.close(); } catch (_) { /* ignore */ }

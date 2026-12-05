@@ -442,11 +442,16 @@ class RadioCallsMixin:
 
     def call_link_plan(self: MessagingBackend, hash_id: str) -> dict[str, Any]:
         """How a call with this contact has to be made right now: ``narrow``
-        (over a serial radio) and, then, what the radio carries."""
+        (over a serial radio) and, then, what the radio carries; and the
+        ``path`` ("lan": the same Wi-Fi, LAN or VPN; "internet"; "serial"),
+        which sets how much a shared screen may send."""
         link = self.data_link(hash_id)
-        if not link or link.transport != "serial":
-            return {"narrow": False}
-        return {"narrow": True, "radio": call_plan(self.radio_rate())}
+        if not link:
+            return {"narrow": False, "path": "internet"}
+        if link.transport != "serial":
+            return {"narrow": False,
+                    "path": "internet" if self._link_over_internet(link) else "lan"}
+        return {"narrow": True, "radio": call_plan(self.radio_rate()), "path": "serial"}
 
     def call_active(self: MessagingBackend, hash_id: str) -> bool:
         """Call media went to or came from this contact a moment ago."""

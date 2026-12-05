@@ -246,3 +246,98 @@ export function kbs(bytesPerSecond) {
   const v = bytesPerSecond / 1000;
   return `${v >= 10 ? Math.round(v) : v.toFixed(1)} KB/s`;
 }
+
+/* ── Screen sharing ──
+ *
+ * Smooth first: a game or a video on the shared screen at up to 120 frames a
+ * second, not the 15 a second of a slide show. How much the encoder may send
+ * follows the connection:
+ * - a ceiling by the kind of path the call takes (`path` from the node): the
+ *   same Wi-Fi or LAN carries tens of Mbit/s, the internet a few, a serial
+ *   line only what its plan says;
+ * - while sharing, the frame rate follows what WebRTC measures the
+ *   connection carries right now (its bandwidth estimate), so that every
+ *   frame keeps enough bits to stay clean (`bitsPerFrame`): a faster
+ *   connection gets more frames, a slower one fewer but not blurrier;
+ * - on a connection too slow for motion (`sharpBelow`) the screen goes as
+ *   sharp text at a low frame rate instead, as before.
+ */
+export const SCREEN = Object.freeze({
+  maxFps: 120,
+  minFps: 10,
+  width: 1920, height: 1080,
+  ceilings: { lan: 30_000_000, internet: 8_000_000 },  // bit/s
+  bitsPerFrame: 110_000,  // a 1080p frame that stays clean with VP9
+  sharpBelow: 1_500_000,  // bit/s: under this, sharp text at sharpFps instead of motion
+  sharpFps: 15,
+  share: 0.9,  // of the measured estimate the picture may use (voice needs the rest)
+  scalabilityMode: "L1T3",
+});
+
+/** getDisplayMedia constraints for a shared screen. */
+export function screenCaptureConstraints(s = SCREEN) {
+  return {
+    width: { max: s.width }, height: { max: s.height },
+    frameRate: { ideal: s.maxFps, max: s.maxFps },
+  };
+}
+
+/** How the screen is sent on ``path`` ("lan", "internet", "serial") with
+ *  ``available`` bit/s measured (0: not known yet). ``radioVideo``: the
+ *  serial line's video plan. */
+export function screenPlan(path, available = 0, radioVideo = null, s = SCREEN) {
+  const ceiling = path === "serial"
+    ? (radioVideo?.bitrate || 0)
+    : (s.ceilings[path] || s.ceilings.internet);
+  const budget = available > 0 ? Math.min(ceiling, available * s.share) : ceiling;
+  if (budget < s.sharpBelow) {
+    return {
+      maxBitrate: Math.max(ceiling, 1), maxFramerate: Math.min(s.sharpFps, radioVideo?.fps || s.sharpFps),
+      degradation: "maintain-resolution", contentHint: "detail", smooth: false,
+    };
+  }
+  const fps = Math.max(s.minFps, Math.min(s.maxFps, Math.floor(budget / s.bitsPerFrame)));
+  return { maxBitrate: ceiling, maxFramerate: fps, degradation: "maintain-framerate",
+    contentHint: "motion", smooth: true };
+}
+
+/** Apply a screen plan to a video sender (and its track's content hint). */
+export async function tuneScreenSender(sender, plan, s = SCREEN) {
+  if (!sender?.getParameters) return;
+  try {
+    if (sender.track && sender.track.contentHint !== plan.contentHint) {
+      sender.track.contentHint = plan.contentHint;
+    }
+  } catch (_) { /* old WebView */ }
+  try {
+    const params = sender.getParameters();
+    params.encodings = params.encodings?.length ? params.encodings : [{}];
+    params.encodings.forEach((e) => {
+      e.maxBitrate = plan.maxBitrate;
+      e.maxFramerate = plan.maxFramerate;
+    });
+    params.degradationPreference = plan.degradation;
+    await sender.setParameters(params);
+  } catch (_) { /* older WebView: the browser's own limits apply */ }
+  if (!plan.smooth || !s.scalabilityMode) return;
+  try {  // (a lost packet costs fewer frames)
+    const params = sender.getParameters();
+    params.encodings.forEach((e) => { e.scalabilityMode = s.scalabilityMode; });
+    await sender.setParameters(params);
+  } catch (_) { /* this codec or browser: one layer */ }
+}
+
+/** What WebRTC measures the connection carries out (bit/s), 0 if not known. */
+export async function availableOutgoing(pc) {
+  try {
+    const stats = await pc.getStats();
+    let best = 0;
+    stats.forEach((r) => {
+      if (r.type === "candidate-pair" && (r.nominated || r.state === "succeeded")
+          && r.availableOutgoingBitrate > best) best = r.availableOutgoingBitrate;
+    });
+    return best;
+  } catch (_) {
+    return 0;
+  }
+}
