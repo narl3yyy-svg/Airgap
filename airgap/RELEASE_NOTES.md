@@ -1,6 +1,8 @@
 # Airgap Release Notes
 
-## v0.20.2 (2026-12-04)
+## v0.20.3 (2026-12-04)
+
+(There is no 0.20.2: it was tagged but never published.)
 
 ### Updates install on Linux again
 - **"The update wasn't installed (no permission given)" without ever
@@ -13,7 +15,7 @@
   comes up as it should.
 - **This one update needs installing by hand** (the copy you run now still
   has the problem): `./install.sh`, or
-  `sudo apt install ./Airgap-0.20.2-linux-amd64.deb`. Updates after it
+  `sudo apt install ./Airgap-0.20.3-linux-amd64.deb`. Updates after it
   install from inside Airgap again.
 
 ## v0.20.1 (2026-12-04)
