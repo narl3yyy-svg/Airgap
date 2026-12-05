@@ -186,12 +186,21 @@ telemetry radios, LoRa or ESP32 serial bridges), no network at all.
   and phones set to 115200 baud roughly double it, if the radios' air speed
   keeps up. *Settings → Serial*
   shows what the radio carries right now (↑/↓ per second).
-- **Voice calls** work over the radio: low-bitrate Opus (~8 kbit/s, 60 ms
-  packets, nothing sent in silence), each voice packet one unacknowledged
-  radio packet ahead of everything else. A video call becomes a voice call
-  (a radio carries a few KB/s). A call that can't connect ends with the
-  reason after 90 s instead of staying on *Connecting…*. Calls need a radio
-  pair with a few KB/s each way and a baud rate of 57600 or more.
+- **Voice calls** work over the radio: low-bitrate Opus (~8 kbit/s, 40 ms
+  packets at 57600 baud, longer on slower radios, nothing sent in silence),
+  each voice packet one unacknowledged radio packet ahead of everything else.
+  A video call becomes a voice call (a radio carries a few KB/s). A call that
+  can't connect ends with the reason after 90 s instead of staying on
+  *Connecting…*. Calls need a radio pair with a few KB/s each way and a baud
+  rate of 57600 or more.
+- **Out in the field (0.20.1):** the listening side tells the talking side,
+  once a second and inside the packets it sends anyway, how many voice
+  packets arrived. When more than 8 % go missing (range, a hill
+  or building in the way, interference), each voice packet also carries a
+  spare copy of the one before, so a lost packet
+  is recovered from the next one instead of being heard as a gap. A clean
+  link carries no spares and costs nothing extra; spares back off by
+  themselves if the radio can't carry them without the voice queueing.
 - Both phones always agree: if one side loses the session (restart, a lost
   answer), its next beacon makes the other reconnect too, and a busy radio
   session is never dropped for late pings.
@@ -205,11 +214,20 @@ telemetry radios, LoRa or ESP32 serial bridges), no network at all.
   radio buffer), not for random noise
   (`airgap/transports/serial_link/`). The answering phone shows the
   contact as connected only once the other side proves it has the session.
-- *Settings → Serial* shows, for each contact, which way it is reached and
-  why (over the radio, serial off on their side, not in radio range yet),
-  live stats (sent/received, good/bad packets, resends, last heard) and what's
-  wrong: bad packets only means a baud rate mismatch; nothing received means
-  the radios aren't paired (channel, net ID, air speed) or the other side is off.
+  When the air loses part of a packet, the receiver doesn't wait for the
+  rest of it: the next whole packet with a good checksum goes through at
+  once. An answer the sender evidently missed is sent twice, and waits for
+  answers stop growing after a few misses, so a bad stretch costs seconds,
+  not minutes.
+- *Settings → Serial*: one switch turns the serial device on or off. Below
+  it, while it's on: whether a contact is connected over it, what the line
+  carries each way right now, the share of packets that get across, when the
+  other side was last heard, and for each contact which way it is reached and
+  why (over the radio, serial off on their side, not in radio range yet).
+  *Line details* has the counters (sent/received, good/damaged packets,
+  resends, call packets). It also says what's wrong: unreadable data only
+  means a baud rate mismatch; nothing received means the radios aren't set to
+  talk to each other (channel, network ID, air speed) or the other side is off.
 
 ## CLI messaging
 

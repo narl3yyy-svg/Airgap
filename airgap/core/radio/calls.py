@@ -41,6 +41,21 @@ back while somebody talks.
 A packet too big for one radio packet (video, on a line fast enough for it)
 is cut into pieces (``T_FRAG``); on a slower line it is dropped here, never
 queued behind the voice.
+
+**Losses on the air** (0.20.1). Out in the field a radio loses packets: at
+the edge of its range, to interference, and in *fades*, when a hill, a
+building or a passing vehicle blocks the path for a moment. A lost voice
+packet is a gap the listener hears. Resending it would come too late, so
+instead each voice packet can carry a spare copy of the one before it
+(``T_BUNDLE``): a packet lost on the air is recovered from the next one, a
+packet length later, without waiting for anything. The receiver tells the
+sender how many of its packets arrived (``T_REPORT``, once a second, riding
+along with what goes back anyway), and
+the sender carries a spare when the losses call for it (none on a clean
+link), as long as the line has room for them (``SPARE_SHARE``) and they
+don't make the voice queue (``QUEUE_HIGH``). Spares cost delay (more bytes
+on the air, and the browser keeps more buffer for packets that come a
+packet late): they are for links that lose enough to be heard (``SPARE_FROM``).
 """
 
 from __future__ import annotations
@@ -50,6 +65,7 @@ import random
 import struct
 import time
 import zlib
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -112,8 +128,33 @@ def call_plan(rate: float) -> dict[str, Any]:
 # ── The compact media packet ──
 
 AAD = b"airgap radio media 1"
-HELLO = b"\x01"
+HELLO = b"\x01"  # "I take compact media" (0.19.7); a second byte says what more:
+CAN_SPARE = 0x01  # bundles with spare copies, and loss reports (0.20.1)
 T_RAW, T_FRAG, T_COMP, T_FULL = 0x00, 0x20, 0x40, 0x80
+T_BUNDLE, T_REPORT = 0x10, 0x30  # (0.20.1, to a contact whose hello says CAN_SPARE)
+# A report: the stream (SSRC), the sequence numbers it covers (after the
+# first, up to and including the second), how many of those came, and how
+# long they queued on the way (ms over the quickest one lately, in 4 ms steps).
+REPORT = struct.Struct(">4sHHHB")
+REPORT_EVERY = 1.0  # s between reports while voice arrives; they ride along with
+REPORT_ALONE = 2.0  # media going back anyway, or after this long on their own (on a
+# radio that takes turns, every packet of its own costs a turn of the air)
+LOSS_WINDOW = 4.0  # s of reports the loss is reckoned over…
+LOSS_MIN_PACKETS = 30  # …once at least this many packets were sent in it
+# Loss from which a spare copy goes along. One at most: on a 57600 baud radio
+# two spares (three times the voice bytes) made the voice queue for half a
+# second; one brings back nearly every single lost packet.
+SPARE_FROM = 0.08
+SPARE_SHARE = 0.75  # of the line that is ours: voice with its spares stays under this
+# The spares must not slow the voice down (a radio that spends time on every
+# packet fills up with them): when the reports say the voice queues
+# QUEUE_HIGH longer than it did without spares, one spare less for
+# SPARE_BACKOFF seconds. (Measured against the time without spares: some
+# radios' own delay varies by tens of ms.)
+QUEUE_HIGH = 0.05
+QUEUE_WINDOW = 10.0  # s: the quickest packet of this long is the line's own delay
+SPARE_BACKOFF = 8.0
+SEEN_MAX = 256  # voice packets remembered (a spare copy of one that came isn't passed on)
 PORTS = struct.Struct(">HH")
 RTP_HDR = 12
 TS_UNIT = 480  # 10 ms at Opus's 48 kHz clock: voice timestamps move in steps of it
@@ -175,6 +216,19 @@ class MediaPacker:
     streams: dict[tuple[int, int, bytes, int, int], _Stream] = field(default_factory=dict)
     by_id: dict[int, _Stream] = field(default_factory=dict)
     next_id: int = 0
+    # sending: each stream's last compact packets (spare copies), and the
+    # sequence numbers sent (what a loss report is compared with)
+    recent: dict[int, deque[bytes]] = field(default_factory=dict)
+    sent: dict[bytes, deque[int]] = field(default_factory=dict)
+    last_ident: int = -1
+    # receiving: voice packets that came (SSRC + sequence number), and per
+    # stream [newest sequence number, packets that came first-hand since the
+    # last report]
+    seen: OrderedDict[bytes, None] = field(default_factory=OrderedDict)
+    heard: dict[bytes, list[int]] = field(default_factory=dict)
+    # per stream: (when, transit) of packets lately: arrival minus the
+    # packet's own timestamp (s); the smallest is the line's own delay
+    transit: dict[bytes, deque[tuple[float, float]]] = field(default_factory=dict)
 
     # sending
 
@@ -194,12 +248,125 @@ class MediaPacker:
             # (a restart, or a video clock): in full again.
             stream.phase, stream.fulls = ts % TS_UNIT, 0
         stream.seq = seq
+        self.last_ident = stream.ident
+        sent = self.sent.setdefault(ssrc, deque(maxlen=SEEN_MAX))
+        sent.append(seq)
         if stream.fulls < FULL_FIRST or now - stream.full_at >= FULL_EVERY:
             stream.fulls += 1
             stream.full_at = now
             return bytes([T_FULL | stream.ident]) + PORTS.pack(src, dst) + packet
         head = bytes([T_COMP | stream.ident, (packet[1] & 0x80) | (seq & 0x7F)])
         return head + struct.pack(">H", (ts // TS_UNIT) & 0xFFFF) + packet[RTP_HDR:]
+
+    def with_spares(self, inner: bytes, spares: int) -> bytes:
+        """The compact voice packet just made (by :meth:`pack`), with spare
+        copies of up to ``spares`` packets of its stream before it."""
+        recent = self.recent.setdefault(self.last_ident, deque(maxlen=2))
+        items = list(recent)[-spares:] if spares > 0 else []
+        recent.append(inner)
+        while items and 2 + sum(1 + len(x) for x in [*items, inner]) > MAX_INNER:
+            items.pop(0)  # (the oldest spare goes first)
+        if not items:
+            return inner
+        parts = [*items, inner]
+        return bytes([T_BUNDLE, len(parts)]) + b"".join(bytes([len(x)]) + x for x in parts)
+
+    @staticmethod
+    def attach(inner: bytes, extra: list[bytes]) -> bytes | None:
+        """``inner`` with ``extra`` compact packets (reports) in front, as one
+        bundle; None if it would be too big for one radio packet."""
+        if not extra:
+            return inner
+        items = [x for x, _own in MediaPacker.unbundle(inner)] if inner[:1] == bytes(
+            [T_BUNDLE]) else [inner]
+        parts = [*extra, *items]
+        if 2 + sum(1 + len(x) for x in parts) > MAX_INNER or len(parts) > 255:
+            return None
+        return bytes([T_BUNDLE, len(parts)]) + b"".join(bytes([len(x)]) + x for x in parts)
+
+    def read_report(self, report: bytes) -> tuple[int, int, float] | None:
+        """From a report: our packets it covers, how many came, and how long
+        the voice queued on the way (s). None: not a report of ours."""
+        if len(report) != 1 + REPORT.size:
+            return None
+        ssrc, after, top, came, queue = REPORT.unpack_from(report, 1)
+        span = (top - after) & 0xFFFF
+        if not 0 < span < 0x8000:
+            return None
+        sent = sum(1 for seq in self.sent.get(ssrc, ()) if 0 < (seq - after) & 0xFFFF <= span)
+        return sent, min(int(came), sent), queue * 0.004
+
+    # receiving
+
+    def note_arrival(self, packet: bytes) -> bool:
+        """A voice packet arrived: False if it came already (a spare copy of
+        one we have)."""
+        key = packet[8:12] + packet[2:4]
+        if key in self.seen:
+            return False
+        self.seen[key] = None
+        while len(self.seen) > SEEN_MAX:
+            self.seen.popitem(last=False)
+        return True
+
+    def count_first_hand(self, packet: bytes, now: float) -> None:
+        """A voice packet that came itself, not as a spare (what the loss
+        reports count: the spares' job is to hide the losses, not to hide
+        them from the sender)."""
+        (seq, ts) = struct.unpack_from(">HI", packet, 2)
+        transit = self.transit.setdefault(packet[8:12], deque())
+        transit.append((now, now - ts / 48000))
+        while transit and now - transit[0][0] > QUEUE_WINDOW:
+            transit.popleft()
+        state = self.heard.get(packet[8:12])
+        if state is None:
+            if len(self.heard) >= CTX_MAX:
+                self.heard.clear()
+            # [the last report's newest, the newest since, packets that came]
+            state = self.heard[packet[8:12]] = [(seq - 1) & 0xFFFF, (seq - 1) & 0xFFFF, 0]
+        if 0 < (seq - state[1]) & 0xFFFF < 0x8000:
+            state[1] = seq
+        state[2] += 1
+
+    def reports(self) -> list[bytes]:
+        """Loss reports for the streams heard since the last ones."""
+        out = []
+        for ssrc, state in self.heard.items():
+            if state[1] != state[0]:
+                out.append(bytes([T_REPORT]) + REPORT.pack(
+                    ssrc, state[0], state[1], state[2], self._queued(ssrc)))
+                state[0], state[2] = state[1], 0
+        return out
+
+    def _queued(self, ssrc: bytes) -> int:
+        """How long the last packets queued on the way, over the quickest
+        lately (in 4 ms steps; the timestamps' clock and ours cancel out)."""
+        transit = self.transit.get(ssrc)
+        if not transit:
+            return 0
+        base = min(t for _at, t in transit)
+        recent = sorted(t for _at, t in list(transit)[-8:])
+        return max(0, min(255, round((recent[len(recent) // 2] - base) / 0.004)))
+
+    @staticmethod
+    def unbundle(inner: bytes) -> list[tuple[bytes, bool]]:
+        """The compact packets in ``inner``, oldest first, each with whether
+        it is the packet's own (not a spare copy)."""
+        if not inner or inner[0] != T_BUNDLE:
+            return [(inner, True)]
+        if len(inner) < 2:
+            return []
+        out, pos = [], 2
+        for _ in range(inner[1]):
+            if pos >= len(inner):
+                return []
+            size = inner[pos]
+            item = inner[pos + 1 : pos + 1 + size]
+            if len(item) != size or not size:
+                return []
+            out.append(item)
+            pos += 1 + size
+        return [(item, i == len(out) - 1) for i, item in enumerate(out)]
 
     def _new_stream(self, key: tuple[int, int, bytes, int, int]) -> _Stream:
         ident = self.next_id
@@ -211,8 +378,6 @@ class MediaPacker:
                          ptype=key[4])
         self.streams[key] = stream
         return stream
-
-    # receiving
 
     def unpack(self, inner: bytes) -> tuple[int, int, bytes] | None:
         """(source port, destination port, packet), or None: malformed, or a
@@ -301,7 +466,7 @@ class RadioCallsMixin:
 
         async def send() -> None:
             try:
-                packet = self._seal(link, MessageType.MEDIA_HELLO, HELLO)
+                packet = self._seal(link, MessageType.MEDIA_HELLO, HELLO + bytes([CAN_SPARE]))
                 await self._send_raw(link.transport_peer_id, link.transport, packet)
             except (KeyError, OSError, ConnectionError, RuntimeError) as exc:
                 link.scratch.pop("media_hello_at", None)
@@ -315,10 +480,99 @@ class RadioCallsMixin:
         if not link.scratch.get("compact_media"):
             log.debug("%s takes compact call media", link.hash_id[:8])
         link.scratch["compact_media"] = True
+        link.scratch["media_spares"] = len(body) > 1 and bool(body[1] & CAN_SPARE)
         self.radio_media_hello(link)  # (ours, unless it went out a moment ago)
 
     def compact_media(self: MessagingBackend, link: PeerLink) -> bool:
         return link.transport == "serial" and bool(link.scratch.get("compact_media"))
+
+    def _spares(self: MessagingBackend, link: PeerLink, size: int) -> int:
+        """How many spare copies this voice packet carries: as many as the
+        reported losses call for, as long as the line has room for them."""
+        now = time.monotonic()
+        sizes: deque[tuple[float, int]] = link.scratch.setdefault("media_sizes", deque())
+        sizes.append((now, size + SHORT_OVERHEAD + 6))  # (sealed, in a short radio packet)
+        while sizes and now - sizes[0][0] > 1.0:
+            sizes.popleft()
+        loss = float(link.scratch.get("media_loss", 0.0))
+        want = 1 if loss >= SPARE_FROM else 0
+        if now < link.scratch.get("spare_cap_until", 0.0):
+            want = min(want, int(link.scratch.get("spare_cap", 0)))
+        serial = self.serial_transport
+        room = SPARE_SHARE * serial.our_share() if serial is not None else 0.0
+        rate = sum(n for _t, n in sizes)  # (bytes of our voice in the last second)
+        while want and rate * (1 + want) > room:
+            want -= 1
+        link.scratch["spare_count"] = want
+        return want
+
+    def _note_loss_report(self: MessagingBackend, link: PeerLink, report: bytes) -> None:
+        """A report from the listener: the losses over the last few seconds,
+        and fewer spares for a while if the voice queues."""
+        packer = link.scratch.get("media_tx")
+        got = packer.read_report(report) if packer is not None else None
+        if got is None:
+            return
+        sent, came, queue = got
+        now = time.monotonic()
+        window: deque[tuple[float, int, int]] = link.scratch.setdefault("media_reports", deque())
+        window.append((now, sent, came))
+        while window and now - window[0][0] > LOSS_WINDOW:
+            window.popleft()
+        total = sum(n for _t, n, _c in window)
+        if total >= LOSS_MIN_PACKETS:
+            link.scratch["media_loss"] = 1.0 - sum(c for _t, _n, c in window) / total
+        count = int(link.scratch.get("spare_count", 0))
+        without: deque[float] = link.scratch.setdefault("queue_without", deque(maxlen=20))
+        if count == 0:
+            without.append(queue)
+            link.scratch["queue_high"] = 0
+            return
+        if not without:
+            return
+        base = sorted(without)[len(without) // 2]
+        high = int(link.scratch.get("queue_high", 0)) + 1 if queue > base + QUEUE_HIGH else 0
+        link.scratch["queue_high"] = high
+        if high >= 2 and now >= link.scratch.get("spare_hold", 0.0):
+            link.scratch["spare_cap"] = count - 1
+            link.scratch["spare_hold"] = now + SPARE_BACKOFF / 2  # (then look again)
+            link.scratch["spare_cap_until"] = now + SPARE_BACKOFF
+
+    def _report_losses(self: MessagingBackend, link: PeerLink, packer: MediaPacker) -> None:
+        """Once a second: how many of the sender's voice packets came. The
+        report waits for the next media packet going back (_with_reports);
+        only if none goes for REPORT_ALONE does it go on its own."""
+        now = time.monotonic()
+        if not link.scratch.get("media_spares"):
+            return
+        if now - link.scratch.get("report_at", 0.0) >= REPORT_EVERY:
+            link.scratch["report_at"] = now
+            reports = packer.reports()
+            if reports:
+                link.scratch["reports_out"] = reports
+                link.scratch.setdefault("reports_since", now)
+        pending = link.scratch.get("reports_out")
+        serial = self.serial_transport
+        if pending and serial is not None and now - link.scratch["reports_since"] >= REPORT_ALONE:
+            for report in link.scratch.pop("reports_out"):
+                serial.send_datagram(
+                    link.transport_peer_id, link.crypto.encrypt_short(report, AAD),
+                    short=True, low=True,
+                )
+            link.scratch.pop("reports_since", None)
+
+    @staticmethod
+    def _with_reports(link: PeerLink, inner: bytes) -> bytes:
+        """A media packet going back, with the reports waiting (if they fit)."""
+        pending = link.scratch.get("reports_out")
+        if not pending:
+            return inner
+        joined = MediaPacker.attach(inner, pending)
+        if joined is None:
+            return inner
+        link.scratch.pop("reports_out", None)
+        link.scratch.pop("reports_since", None)
+        return joined
 
     # ── Call setup messages: smaller on the radio ──
 
@@ -362,7 +616,10 @@ class RadioCallsMixin:
                 if packer is None:
                     packer = link.scratch["media_tx"] = MediaPacker()
                 inner = packer.pack(src, dst, payload, time.monotonic())
+                if voice and link.scratch.get("media_spares") and len(inner) <= MAX_INNER:
+                    inner = packer.with_spares(inner, self._spares(link, len(inner)))
                 if len(inner) <= MAX_INNER:
+                    inner = self._with_reports(link, inner)
                     serial.send_datagram(
                         peer_id, link.crypto.encrypt_short(inner, AAD), short=True, low=not voice
                     )
@@ -491,14 +748,33 @@ class RadioCallsMixin:
                 return
             src, dst = PORTS.unpack_from(body)
             packet = body[PORTS.size:]
-        else:
-            packer = link.scratch.get("media_rx")
-            if packer is None:
-                packer = link.scratch["media_rx"] = MediaPacker()
-            got = packer.unpack(inner)
+            self._deliver_radio_media(hash_id, src, dst, packet)
+            return
+        packer = link.scratch.get("media_rx")
+        if packer is None:
+            packer = link.scratch["media_rx"] = MediaPacker()
+        voice = False
+        for item, own in packer.unbundle(inner):
+            if item[:1] == bytes([T_REPORT]):
+                self._note_loss_report(link, item)
+                continue
+            got = packer.unpack(item)
             if got is None:
-                return
+                continue
             src, dst, packet = got
+            if is_rtp(packet):
+                if not packer.note_arrival(packet):
+                    continue  # (a spare copy of one that came)
+                if own:
+                    packer.count_first_hand(packet, time.monotonic())
+                voice = True
+            self._deliver_radio_media(hash_id, src, dst, packet)
+        if voice:
+            self._report_losses(link, packer)
+
+    def _deliver_radio_media(
+        self: MessagingBackend, hash_id: str, src: int, dst: int, packet: bytes
+    ) -> None:
         self._media_at[hash_id] = time.monotonic()
         if self.call_relay is not None:
             self.call_relay.deliver(hash_id, src, dst, packet)

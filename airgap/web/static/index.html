@@ -338,13 +338,21 @@
 </details>
 </div>
 <div class="settings-panel" data-panel="serial">
-<label class="field checkbox-field">
-<input type="checkbox" id="set-enable-serial" />
-<span>Use the serial device</span>
+<div class="serial-hero">
+<div class="serial-hero-text">
+<span class="serial-hero-title">Serial device</span>
+<small>A radio modem or a USB serial cable. A contact who has it on too is reached over it only, even when there is Wi-Fi or mobile data; a contact with it off, over Wi-Fi or mobile data. Your setting is told to your contacts, so both sides agree.</small>
+</div>
+<label class="switch">
+<input type="checkbox" id="set-enable-serial" role="switch" aria-label="Use the serial device" />
+<span class="switch-track" aria-hidden="true"></span>
 </label>
-<small class="field-hint">A contact who has serial on too is reached over the serial device only, even when there is Wi-Fi or mobile data. A contact with serial off is reached over Wi-Fi when you share one, otherwise over the internet (mobile data). Your setting is told to your contacts, so both sides agree.</small>
+</div>
+<div class="serial-status" id="serial-link-status" aria-live="polite"></div>
+<fieldset class="net-settings serial-device">
+<legend>Device</legend>
 <label class="field">
-<span>Serial port</span>
+<span>Port</span>
 <div class="field-row">
 <select id="set-serial-port" class="grow"></select>
 <button type="button" class="icon-btn" id="btn-serial-refresh" title="Look for adapters again" aria-label="Refresh the device list">
@@ -354,13 +362,18 @@
 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>
 </button>
 </div>
-<div class="net-status" id="serial-link-status" aria-live="polite"></div>
-<small id="set-serial-hint">Arch: <code>sudo usermod -aG uucp $USER</code> then log out/in. Both sides need serial on with the same baud rate.</small>
 </label>
 <label class="field">
 <span>Baud rate</span>
 <select id="set-serial-baud"></select>
+<small>The same on both devices, and the same as the radio's serial setting.</small>
 </label>
+<small class="field-hint" id="set-serial-hint">Both sides need serial on with the same baud rate.</small>
+</fieldset>
+<details class="edit-advanced serial-details">
+<summary>Line details</summary>
+<div class="serial-line" id="serial-line-stats"></div>
+</details>
 </div>
 <div class="settings-panel" data-panel="folders">
 <label class="field">

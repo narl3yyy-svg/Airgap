@@ -1,5 +1,54 @@
 # Airgap Release Notes
 
+## v0.20.1 (2026-12-04)
+
+### Voice over a radio, out in the field
+- **Lost voice packets come back.** The listening side now tells the
+  talking side, once a second, how many voice packets arrived; the report
+  rides inside packets that go back anyway, so it costs nothing on the air.
+  When more than 8 % go missing (the edge of range, a hill or building in
+  the way, interference), each voice packet also carries a spare copy of the
+  one before, and a lost packet is recovered from the next one instead of
+  being heard as a gap. In our tests on a simulated radio at the edge of its
+  range, the voice lost went from about 23 % to about 9 %. A clean link
+  carries no spares: calls on it are as quick as before.
+- **Spares never make the voice lag behind for long.** The report also says
+  how long the voice queued on the way; if the spares make it queue (a radio
+  that spends time on every packet), they back off by themselves. On a
+  lossy link they still cost some delay (about 0.15 s in our edge-of-range
+  test): a clear voice comes first there.
+
+### A lossy link no longer stalls
+- **A damaged packet no longer holds up the ones behind it.** When the air
+  lost part of a packet, the receiver could take what was left for the
+  start of a long packet and wait for hundreds of bytes before giving up,
+  seconds on a quiet line, while every packet that arrived meanwhile
+  (answers included) waited behind it. It now goes on at once with the next
+  whole packet that has a good checksum.
+- **A lost answer costs less.** An answer the sender evidently missed (it
+  sends the same thing again) is sent twice, a moment apart. The wait for
+  an answer no longer keeps growing after a few misses in a row, and before
+  any answer was ever timed it is at most about 2 seconds instead of 6. In
+  our tests, a short message over a link that lost a third of its packets
+  could take a minute; now a few seconds at most.
+
+### Settings → Serial, redesigned
+- **One switch** turns the serial device on or off, with what it does
+  right under it.
+- **Live status**: whether a contact is connected over it, what the line
+  carries each way right now, the share of packets that get across, and
+  when the other side was last heard.
+- **Each contact, at a glance**: over the radio, on Wi-Fi or mobile data
+  (serial off on their side), waiting (both on, not in range yet), or still
+  checking. The counters moved to *Line details*.
+
+### Under the hood
+- The radio simulator (`scripts/radio_sim.py`) models fades (blockage and
+  interference, on their own clock), damaged packets and the varying delay
+  of mesh radios; the call benchmark runs in an isolated network.
+- Both devices need 0.20.1 for spares and reports; with an older contact,
+  calls work as before.
+
 ## v0.20.0 (2026-12-04)
 
 ### Serial: both on → the radio; one off → Wi-Fi or mobile data

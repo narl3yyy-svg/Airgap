@@ -14,7 +14,14 @@
   telemetry radios: no collisions but a turnaround gap), or ``raw`` (one way
   at a time with no MAC, like LoRa serial bridges: two transmissions at once
   destroy each other).
-- Air packets are lost at random (``loss``).
+- Air packets are lost at random (``loss``), and in **fades** (``fade_every``,
+  ``fade_len``, ``fade_loss``): a hill, a building, a vehicle passing, or
+  interference blocks the link for a while and most packets in that time are
+  lost (a two-state Gilbert-Elliott channel, each direction on its own).
+- A radio without its own checksum passes **damaged** packets on
+  (``corrupt``: a few bytes changed).
+- A radio that forwards over a network of its own (mesh radios) adds a
+  varying delay (``jitter``), but keeps the order.
 
 Adapters can be plugged in and out while the app runs (``plug`` / ``unplug``).
 """
@@ -45,6 +52,11 @@ class Radio:
     buffer: int = 2048  # radio's serial-to-air buffer (bytes); overflow is lost
     loss: float = 0.02  # air packets lost
     latency: float = 0.005  # extra delay to the other adapter
+    jitter: float = 0.0  # up to this much more, at random (order is kept)
+    fade_every: float = 0.0  # s between fades, on average (0: none)
+    fade_len: float = 0.3  # s a fade lasts, on average
+    fade_loss: float = 0.9  # air packets lost during a fade
+    corrupt: float = 0.0  # air packets that arrive with bytes changed
 
 
 RADIOS = {
@@ -77,6 +89,25 @@ RADIOS = {
     # The same losses on a radio that takes turns by itself.
     "tdm-noisy": Radio("tdm-noisy", air_rate=4200.0, air_overhead=0.010, max_packet=240,
                        duplex="tdm", turnaround=0.010, buffer=2048, loss=0.16, latency=0.004),
+    # A radio that takes turns by itself (64 kbps air), out in the field:
+    # every few seconds something blocks the path for a moment.
+    "tdm-fade": Radio("tdm-fade", air_rate=7000.0, air_overhead=0.006, max_packet=252,
+                      duplex="tdm", turnaround=0.012, buffer=2048, loss=0.03, latency=0.004,
+                      fade_every=4.0, fade_len=0.35, fade_loss=0.95),
+    # The same at the edge of its range, with interference: one packet in ten
+    # lost, short fades often, and a few damaged packets passed on.
+    "tdm-edge": Radio("tdm-edge", air_rate=7000.0, air_overhead=0.006, max_packet=252,
+                      duplex="tdm", turnaround=0.012, buffer=2048, loss=0.10, latency=0.004,
+                      fade_every=2.0, fade_len=0.2, fade_loss=0.9, corrupt=0.02),
+    # A mesh / IP radio with a serial port: fast, full duplex, but every
+    # packet crosses the radio's own network (varying delay), some lost.
+    "mesh": Radio("mesh", air_rate=30000.0, air_overhead=0.002, max_packet=252,
+                  duplex="full", turnaround=0.0, buffer=8192, loss=0.03, latency=0.02,
+                  jitter=0.06, fade_every=6.0, fade_len=0.25, fade_loss=0.8),
+    # A LoRa bridge (no MAC) out in the field: fades as well as collisions.
+    "lora-fade": Radio("lora-fade", air_rate=2700.0, air_overhead=0.025, max_packet=240,
+                       gather=0.004, duplex="raw", turnaround=0.008, buffer=1000, loss=0.03,
+                       latency=0.004, fade_every=5.0, fade_len=0.4, fade_loss=0.95),
     # A noisy full-duplex link (ESP-NOW / Bluetooth bridges at the edge of range).
     "noisy": Radio("noisy", air_rate=20000.0, air_overhead=0.002, max_packet=200,
                    duplex="full", turnaround=0.0, buffer=4096, loss=0.10, latency=0.02),
@@ -100,6 +131,9 @@ class _Side:
     sent_packets: int = 0
     lost_packets: int = 0
     collided: int = 0
+    corrupted: int = 0
+    fade_until: float = 0.0  # this direction is in a fade until then
+    next_fade: float = 0.0
 
 
 class RadioBridge:
@@ -138,7 +172,8 @@ class RadioBridge:
 
     def stats(self) -> dict[str, dict[str, int]]:
         return {p: {"overflow": s.overflow, "air_packets": s.sent_packets,
-                    "lost": s.lost_packets, "collided": s.collided}
+                    "lost": s.lost_packets, "collided": s.collided,
+                    "corrupted": s.corrupted}
                 for p, s in self.sides.items()}
 
     # ── UsbSerialBridge API ──
@@ -267,10 +302,25 @@ class RadioBridge:
         payload, side.sending = side.sending, b""
         if payload == b"\0" or not other.plugged:
             return
-        if self.rnd.random() < self.radio.loss:
+        r = self.radio
+        if r.fade_every:
+            # (Fades come on their own clock, whether anything is sent or not.)
+            if not side.next_fade:
+                side.next_fade = now + self.rnd.expovariate(1 / r.fade_every)
+            while now >= side.next_fade:
+                side.fade_until = side.next_fade + self.rnd.expovariate(1 / r.fade_len)
+                side.next_fade = side.fade_until + self.rnd.expovariate(1 / r.fade_every)
+        fading = now < side.fade_until
+        if self.rnd.random() < (r.fade_loss if fading else r.loss):
             side.lost_packets += 1
             return
-        arrive = max(now + self.radio.latency, other.rx_free)
+        if r.corrupt and self.rnd.random() < r.corrupt:
+            damaged = bytearray(payload)
+            for _ in range(self.rnd.randint(1, 3)):
+                damaged[self.rnd.randrange(len(damaged))] ^= 1 << self.rnd.randrange(8)
+            payload = bytes(damaged)
+            side.corrupted += 1
+        arrive = max(now + r.latency + self.rnd.uniform(0, r.jitter), other.rx_free)
         arrive += len(payload) * self.byte_time  # into the phone at the line's speed
         other.rx_free = arrive
         other.rx.append((arrive, payload))

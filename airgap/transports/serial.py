@@ -186,6 +186,11 @@ class SerialTransport(Transport):
         """Bytes a second the line carries to the other side (measured)."""
         return self._link.line_rate() if self._link else 0.0
 
+    def our_share(self) -> float:
+        """Bytes a second of the line that are ours right now (the other
+        side's voice takes its part of a shared air)."""
+        return self._link.our_share() if self._link else 0.0
+
     async def broadcast(self, payload: bytes) -> None:
         """Once, unacknowledged (announces: maybe nobody is listening)."""
         if not self._link or not self.alive:

@@ -8,7 +8,13 @@ BIG_UNDER_LOSS = 0.04  # big packets while fewer than this share of packets get 
 GIVE_UP = 120.0  # a message with no progress this long is dropped (the session retries)
 MIN_RATE = 60.0  # bytes/s (the slowest LoRa settings)
 ACK_MIN_WAIT, ACK_MAX_WAIT = 0.4, 20.0
-RTT_GUESS_MAX = 3.0
+# Before an answer was ever timed, the wait for one grows each time none comes
+# (the line may be slow), up to this. Not more: on a link that loses a third
+# of its packets several answers in a row can be lost, and each wait then
+# costs its whole length (a short message used to take a minute).
+RTT_GUESS_MAX = 1.0
+UNANSWERED_GROWS = 4  # unanswered turns in a row that lengthen the next wait, at most
+ACK_AGAIN = 0.08  # s: an answer the sender evidently missed goes again after this
 FLOOR_TIME = 0.1  # s after answering a turn in which our messages go out at once…
 DEFER_MIN = 0.2  # …while the other side waits at least this long before its next file turn
 QUIET_MIN = 0.03  # s of silence before we talk (plus a few packet times)

@@ -29,6 +29,7 @@ from airgap.transports.serial_link.framing import (
     PACKET,
 )
 from airgap.transports.serial_link.timing import (
+    ACK_AGAIN,
     ACK_MAX_WAIT,
     ACK_MIN_WAIT,
     ANSWER_HOLD,
@@ -58,6 +59,7 @@ from airgap.transports.serial_link.timing import (
     TURN_MIN,
     TURN_TIME,
     TURN_TIME_BULK,
+    UNANSWERED_GROWS,
     VOICE_HOLD_MAX,
     WINDOW,
 )
@@ -319,7 +321,8 @@ class ReliableMixin:
                     # without its own medium access, both are lost). A random
                     # wait, longer each time, gets the two out of step.
                     slot = max(0.05, 3 * PACKET / self.stats.rate + self._burst_gap)
-                    await asyncio.sleep(random.uniform(0, slot * min(16, 2**unanswered)))
+                    spread = 2 ** min(unanswered, UNANSWERED_GROWS)
+                    await asyncio.sleep(random.uniform(0, slot * spread))
                 if not urgent:
                     # A call is talking: file data waits for a pause (at most
                     # a few seconds at a time, so a transfer never stalls).
@@ -457,8 +460,9 @@ class ReliableMixin:
         rtt = self.stats.rtt
         if not self._rtt_known:
             return min(ACK_MAX_WAIT, max(0.6, 2.0 * rtt + 0.2))
-        # (longer each time in a row: the answer may just be slow today)
-        return min(ACK_MAX_WAIT, max(ACK_MIN_WAIT, (1.5 * rtt + 0.15) * (1 + 0.5 * unanswered)))
+        # (longer each time in a row, a few times: the answer may just be slow today)
+        grow = 1 + 0.5 * min(unanswered, UNANSWERED_GROWS)
+        return min(ACK_MAX_WAIT, max(ACK_MIN_WAIT, (1.5 * rtt + 0.15) * grow))
 
     def _turn_of(
         self: SerialLink, msgs: list[_Sending], frag: int, *, bulk: bool = False
@@ -544,6 +548,8 @@ class ReliableMixin:
         if done is not None and done[idx] != zlib.crc32(payload):
             del self._delivered[key]  # same id, other content: a new message (ids wrap)
             done = None
+        if done is not None:
+            self._repeats.add(key)
         if done is None:
             table = self._incoming if reliable else self._incoming_noack
             inc = table.get(key)
@@ -616,6 +622,18 @@ class ReliableMixin:
         self._turn_keys.clear()
         for key in keys:
             await self._send_ack(key, min(0xFFFF, int(rate)))
+        again = [key for key in keys if key in self._repeats]
+        self._repeats.clear()
+        if again:
+            # They sent again what we had already confirmed: our answer was
+            # lost on the way. Once more a moment later, apart from the first
+            # (a lost air packet would take both).
+            async def answer_again() -> None:
+                await asyncio.sleep(ACK_AGAIN)
+                for key in again:
+                    await self._send_ack(key)
+
+            asyncio.ensure_future(answer_again())
         if keys:
             with contextlib.suppress(Exception):  # (the transport notices a dead line)
                 await self._flush_datagrams()

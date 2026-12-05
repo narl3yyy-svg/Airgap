@@ -1,55 +1,98 @@
 /* Airgap Chat UI: Contacts, discovered peers, Tor and serial status. (Split from app.js; see main.js for the load order.) */
-import { $, ask, state, writeClipboard } from "./core.js";
+import { $, ask, escapeHtml, state, writeClipboard } from "./core.js";
+import { morphHtml } from "./morph.js";
 import { apiPost, fetchStatus, formatSpeed, toast } from "./api.js";
 
-/* Settings → Serial: what the radio link is doing (live). */
-// Throughput on the radio right now, from two samples of its counters.
-export let serialSample = null;
+/* Settings → Serial: what the serial device is doing (live). */
+// Throughput right now, from two samples of the line's counters (at least a
+// second apart; the last figure stays until the next one).
+let serialSample = null;
+let serialRates = null;
 export function serialThroughput(link) {
   const now = Date.now();
   const prev = serialSample;
+  if (prev && now - prev.at < 1000) return serialRates;
   serialSample = { at: now, out: link.bytes_out || 0, in: link.bytes_in || 0 };
-  if (!prev || now - prev.at < 1000 || now - prev.at > 15000) return "";
+  if (!prev || now - prev.at > 15000) {
+    serialRates = null;
+    return null;
+  }
   const secs = (now - prev.at) / 1000;
-  const up = Math.max(0, (serialSample.out - prev.out) / secs);
-  const down = Math.max(0, (serialSample.in - prev.in) / secs);
-  return ` · now ↑ ${formatSpeed(up) || "0 B/s"} ↓ ${formatSpeed(down) || "0 B/s"}`;
+  serialRates = {
+    up: Math.max(0, (serialSample.out - prev.out) / secs),
+    down: Math.max(0, (serialSample.in - prev.in) / secs),
+  };
+  return serialRates;
 }
 
-/** Each contact's way in plain words (core/radio/device.py _contact_routes). */
-export function contactRouteLines(serial) {
-  return (serial?.contacts || []).map((c) => `${c.name}: ${c.text}`);
+const ROUTE_PILLS = { radio: "Serial", network: "Wi-Fi / mobile", waiting: "Waiting", both: "Checking" };
+
+function serialSummary(dot, title, detail) {
+  return `<div class="serial-summary"><span class="status-dot ${dot}"></span><div>`
+    + `<strong>${escapeHtml(title)}</strong><small>${escapeHtml(detail)}</small></div></div>`;
+}
+
+function serialStat(label, value, tone = "") {
+  return `<div class="serial-stat ${tone}"><span>${escapeHtml(label)}</span><b>${escapeHtml(value)}</b></div>`;
+}
+
+/** Each contact: which way it is reached now, and why (core/radio/device.py). */
+export function serialRoutesHtml(contacts) {
+  if (!contacts?.length) return "";
+  return `<ul class="serial-routes">${contacts.map((c) => `<li class="serial-route">`
+    + `<span class="serial-route-name">${escapeHtml(c.name)}</span>`
+    + `<span class="route-pill ${escapeHtml(c.state)}">${escapeHtml(ROUTE_PILLS[c.state] || c.state)}</span>`
+    + `<small>${escapeHtml(c.text)}</small></li>`).join("")}</ul>`;
 }
 
 export function renderSerialLink(serial) {
   const el = $("#serial-link-status");
   if (!el) return;
+  const lineEl = $("#serial-line-stats");
+  const link = serial?.link || {};
   if (!serial || !serial.active) {
-    el.textContent = serial?.error || "";
-    el.className = `net-status ${serial?.error ? "warn" : ""}`;
-    serialSample = null;
+    serialSample = serialRates = null;
+    if (lineEl) lineEl.textContent = "";
+    morphHtml(el, !serial
+      ? serialSummary("", "Off", "Your contacts are reached over Wi-Fi or mobile data.")
+      : serialSummary("pending", "Not open", serial.error || "Plug in the adapter, or pick it below and save."));
     return;
   }
-  const link = serial.link || {};
-  const kb = (n) => (n >= 10240 ? `${Math.round(n / 1024)} KB` : `${n} B`);
+  const peers = serial.peers || [];
   const ago = link.last_rx ? Math.max(0, Math.round(Date.now() / 1000 - link.last_rx)) : null;
-  const lines = contactRouteLines(serial);
-  if (!lines.length) {
-    lines.push("No contacts yet: the serial device only connects contacts. Pair first (Pair, or Add Contact).");
-  }
-  lines.push(
-    `Sent ${kb(link.bytes_out || 0)} · received ${kb(link.bytes_in || 0)} · ${link.packets_in || 0} good / ${link.bad_packets || 0} bad packets · ${link.resent || 0} resent`
-      + (ago !== null ? ` · last heard ${ago}s ago` : "")
-      + serialThroughput(link)
-      + (link.rate ? ` · pace ${formatSpeed(link.rate)}` : ""),
-  );
+  const title = peers.length ? `Connected · ${peers.join(", ")}`
+    : link.packets_in ? "Hearing the other side" : "Listening";
+  const dot = peers.length ? "online" : link.packets_in ? "pending" : "";
+  const rates = serialThroughput(link);
+  const loss = typeof link.loss === "number" && link.packets_in ? link.loss : null;
+  const delivered = loss === null ? "—" : `${Math.round((1 - loss) * 100)}%`;
+  const tone = loss === null ? "" : loss <= 0.05 ? "good" : loss >= 0.15 ? "poor" : "";
+  let html = serialSummary(dot, title, `${serial.port || "Automatic"} · ${serial.baud} baud`);
+  html += `<div class="serial-stats">`
+    + serialStat("Sending", rates ? formatSpeed(rates.up) || "0 B/s" : "—")
+    + serialStat("Receiving", rates ? formatSpeed(rates.down) || "0 B/s" : "—")
+    + serialStat("Delivered", delivered, tone)
+    + serialStat("Last heard", ago === null ? "—" : ago < 2 ? "now" : `${ago} s ago`)
+    + `</div>`;
   if ((link.bytes_in || 0) > 200 && !link.packets_in) {
-    lines.push("Data arrives but none of it is readable: check both sides use the same baud rate, and the radios are in transparent serial mode.");
+    html += `<p class="serial-warning">Data arrives but none of it is readable: check both sides use the same baud rate, and the radios pass data through unchanged (transparent mode).</p>`;
   } else if ((link.bytes_out || 0) > 2000 && !(link.bytes_in || 0)) {
-    lines.push("Nothing comes back: is the other device's serial on, with the same baud rate? Are the radios paired (same channel / net ID / air speed)?");
+    html += `<p class="serial-warning">Nothing comes back: is the other device's serial on, with the same baud rate? Are the radios set to talk to each other (same channel, network ID and air speed)?</p>`;
   }
-  el.textContent = lines.join("\n");
-  el.className = `net-status ${(serial.peers || []).length ? "ok" : ""}`;
+  html += serialRoutesHtml(serial.contacts)
+    || `<p class="serial-warning">No contacts yet: the serial device only connects contacts. Pair first (Pair, or Add Contact).</p>`;
+  morphHtml(el, html);
+  if (lineEl) {
+    const kb = (n) => (n >= 10240 ? `${Math.round(n / 1024)} KB` : `${n} B`);
+    lineEl.textContent = [
+      `Sent ${kb(link.bytes_out || 0)} · received ${kb(link.bytes_in || 0)}`,
+      `${link.packets_in || 0} good / ${link.bad_packets || 0} damaged packets · ${link.resent || 0} resent`,
+      link.rate ? `Pace ${formatSpeed(link.rate)} · answer time ${Math.round((link.rtt || 0) * 1000)} ms` : "",
+      link.datagrams_out || link.datagrams_in
+        ? `Call packets ${link.datagrams_out || 0} sent / ${link.datagrams_in || 0} received · ${link.datagrams_dropped || 0} too late to send`
+        : "",
+    ].filter(Boolean).join("\n");
+  }
 }
 
 /* Your Tor address under your hash ID: shortened, tap copies all of it. */

@@ -268,6 +268,7 @@ See [airgap/RELEASE_NOTES.md](airgap/RELEASE_NOTES.md) (0.18) and [docs/RELEASE_
 - [x] Calls planned for the serial line's measured speed: voice fits a 2 KB/s radio (half the bytes per packet, 0.4–0.55 s delay), video only from 30 KB/s; the serial setting alone decides between serial and the network, no automatic switching (0.19.7)
 - [x] Calls connect on serial radios that send one way at a time (connection checks thinned and kept apart); file pieces share turns on a lossy radio; a ping figure that stays current; an address on the same network is retried after 20 s; the chat header shows the ping alone (0.19.8)
 - [x] Serial on both devices → the radio, off on one → Wi-Fi/mobile data (each tells the other); Settings no longer undoes unsaved changes; Save all as one .lode/.zip; no flicker while sending photos; radio code rewritten around one rule (0.20.0)
+- [x] Voice over a lossy radio: loss reports riding along, a spare copy of the previous packet from 8 % loss; a damaged packet or a lost answer no longer stalls the link; Settings → Serial redesigned with live status per contact (0.20.1)
 
 **Next**
 

@@ -98,7 +98,8 @@ async def run(radio: str, args: argparse.Namespace) -> dict[str, Any]:
         result: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         kinds: dict[str, dict[str, list[int]]] = {"a": {}, "b": {}}
         arrived: dict[str, dict[str, list[int]]] = {"a": {}, "b": {}}
-        trace: list[tuple[float, str, str, str, int]] = []  # (--trace: every packet)
+        # (--trace: every packet; RTP ones with their sequence number)
+        trace: list[tuple[float, str, str, str, int, int]] = []
 
         def count(node: MessagingBackend, side: str) -> None:
             send = getattr(node, "_send_radio_media", None)
@@ -118,7 +119,8 @@ async def run(radio: str, args: argparse.Namespace) -> dict[str, Any]:
                 got = kinds[side].setdefault(kind, [0, 0])
                 got[0] += 1
                 got[1] += len(payload)
-                trace.append((time.monotonic(), side, "out", kind, len(payload)))
+                seq = int.from_bytes(payload[2:4], "big") if kind in ("voice", "silence") else -1
+                trace.append((time.monotonic(), side, "out", kind, len(payload), seq))
                 send(link, src, dst, payload)
 
             node._send_radio_media = counted  # type: ignore[method-assign]
@@ -133,7 +135,8 @@ async def run(radio: str, args: argparse.Namespace) -> dict[str, Any]:
                     got = arrived[side].setdefault(kind, [0, 0])
                     got[0] += 1
                     got[1] += len(packet)
-                    trace.append((time.monotonic(), side, "in", kind, len(packet)))
+                    seq = int.from_bytes(packet[2:4], "big") if kind == "media" else -1
+                    trace.append((time.monotonic(), side, "in", kind, len(packet), seq))
                     return deliver(hash_id, src, dst, packet)
 
                 relay.deliver = delivered  # type: ignore[method-assign]
@@ -223,8 +226,8 @@ async def run(radio: str, args: argparse.Namespace) -> dict[str, Any]:
         if args.trace and trace:
             t0 = trace[0][0]
             with open(args.trace, "w") as f:
-                for at, side, way, kind, size in trace:
-                    f.write(f"{at - t0:8.3f} {side} {way:3} {kind:8} {size}\n")
+                for at, side, way, kind, size, seq in trace:
+                    f.write(f"{at - t0:8.3f} {side} {way:3} {kind:8} {size} {seq}\n")
         if res.get("error"):  # what each browser sent, and what reached it
             res["sent"], res["arrived"] = kinds, arrived
             res["line_stats"] = {"a": line_stats(a), "b": line_stats(b)}

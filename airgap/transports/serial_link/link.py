@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import random
 import time
-import zlib
 from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable
 
@@ -16,7 +15,9 @@ from airgap.transports.serial_link.framing import (
     CRC,
     CRC16,
     DATA_HDR,
-    FRAG_BIG,
+    FRAME_BAD,
+    FRAME_OK,
+    FRAME_SHORT,
     K_ACK,
     K_DATA,
     K_DATA_LAST,
@@ -24,10 +25,9 @@ from airgap.transports.serial_link.framing import (
     K_DATAGRAM,
     K_DATAGRAM_SHORT,
     MAGIC,
-    MAX_DATAGRAM,
-    MAX_PARTS,
     SHORT_HDR,
     SHORT_MARK,
+    frame_at,
 )
 from airgap.transports.serial_link.reliable import (
     ReliableMixin,
@@ -129,6 +129,8 @@ class SerialLink(ReliableMixin, VoiceMixin):
         self._rx_turn_bytes: int = 0
         self._rx_turn_first_bytes: int = 0
         self._turn_keys: dict[tuple[int, int], None] = {}  # messages it touched (in order)
+        # …of those, ones it sent again though we had them whole (our answer was lost)
+        self._repeats: set[tuple[int, int]] = set()
         self._answer_timer: asyncio.TimerHandle | None = None
         # Right after answering the other side's turn, the line is ours for a
         # moment (it waits before its next turn): what we have goes out then,
@@ -180,86 +182,77 @@ class SerialLink(ReliableMixin, VoiceMixin):
             if start:
                 self._junk(start)
                 del buf[:start]
-            if len(buf) < 3:
-                return
-            kind = buf[2]
-            if kind in (K_DATA, K_DATA_NOACK, K_DATA_LAST, K_DATAGRAM):
-                if len(buf) < DATA_HDR.size:
-                    return
-                _m, _k, msg_id, idx, count, ln = DATA_HDR.unpack_from(buf)
-                total = DATA_HDR.size + ln + CRC.size
-                limit = MAX_DATAGRAM if kind == K_DATAGRAM else FRAG_BIG
-                if ln > limit or not 0 < count <= MAX_PARTS or idx >= count:
-                    self._bad(buf)
-                    continue
-                if len(buf) < total:
-                    return
-                body = bytes(buf[: total - CRC.size])
-                if CRC.unpack_from(buf, total - CRC.size)[0] != zlib.crc32(body):
-                    self._bad(buf)
-                    continue
-                del buf[:total]
-                self._good()
-                if kind == K_DATAGRAM:
-                    self.stats.datagrams_in += 1
-                    self._heard(total)
-                    if not buf:
-                        self._heard_at = 0.0  # (one packet, complete: the air is free)
-                    await self._deliver(body[DATA_HDR.size :])
-                else:
-                    await self._on_data(kind, msg_id, idx, count, body[DATA_HDR.size :])
-            elif kind == K_DATAGRAM_SHORT:
-                if len(buf) < SHORT_HDR.size:
-                    return
-                total = SHORT_HDR.size + buf[3] + CRC16.size
-                if len(buf) < total:
-                    return
-                body = bytes(buf[: total - CRC16.size])
-                if CRC16.unpack_from(buf, total - CRC16.size)[0] != zlib.crc32(body) & 0xFFFF:
-                    self._bad(buf)
-                    continue
-                del buf[:total]
-                self._good()
-                self.stats.datagrams_in += 1
-                self._heard(total)
-                if not buf:
-                    self._heard_at = 0.0  # (one packet, complete: the air is free)
-                await self._deliver(SHORT_MARK + body[SHORT_HDR.size :])
-            elif kind == K_ACK:
-                if len(buf) < ACK_HDR.size:
-                    return
-                _m, _k, msg_id, count, blen = ACK_HDR.unpack_from(buf)
-                total = ACK_HDR.size + blen + ACK_RATE.size + CRC.size
-                if not 0 < count <= MAX_PARTS or blen != (count + 7) // 8:
-                    self._bad(buf)
-                    continue
-                if len(buf) < total:
-                    return
-                body = bytes(buf[: total - CRC.size])
-                if CRC.unpack_from(buf, total - CRC.size)[0] != zlib.crc32(body):
-                    self._bad(buf)
-                    continue
-                del buf[:total]
-                self._good()
-                bitmap = body[ACK_HDR.size : ACK_HDR.size + blen]
-                (arrived,) = ACK_RATE.unpack_from(body, ACK_HDR.size + blen)
-                have = {i for i in range(count) if bitmap[i // 8] >> (i % 8) & 1}
-                if msg_id in self._acked and self._sent_count.get(msg_id) == count:
-                    # The receiver's whole picture (it keeps what it got): the
-                    # latest answer counts, not everything any answer claimed.
-                    fresh = have - self._acked[msg_id]
-                    new = len(fresh)
-                    self._acked[msg_id] = have
-                    sending = self._sending.get(msg_id)
-                    if sending is not None and sending.item.tag and fresh:
-                        tag = sending.item.tag
-                        self._tag_acked[tag] = self._tag_acked.get(tag, 0) + sum(
-                            len(sending.parts[i]) for i in fresh
-                        )
-                    self._note_delivery(float(arrived), new)
-                    self._ack_events[msg_id].set()
-            else:
+            state, total = frame_at(buf)
+            if state == FRAME_BAD:
                 self._bad(buf)
+                continue
+            if state == FRAME_SHORT:
+                # The rest of this packet may never come: the air lost part of
+                # it, or these are bytes that only look like a packet's start
+                # (with a length that could keep us waiting for hundreds of
+                # bytes, seconds on a quiet line, while every packet that
+                # arrives meanwhile is held up behind it). A whole packet
+                # with a good checksum further on settles it.
+                later = self._whole_packet_after(buf)
+                if later is None:
+                    return
+                self.stats.bad_packets += 1
+                self._junk(later)
+                del buf[:later]
+                continue
+            packet = bytes(buf[:total])
+            del buf[:total]
+            self._good()
+            await self._on_packet(packet, quiet_after=not buf)
+
+    @staticmethod
+    def _whole_packet_after(buf: bytearray) -> int | None:
+        pos = buf.find(MAGIC, 1)
+        while pos >= 0:
+            if frame_at(buf, pos)[0] == FRAME_OK:
+                return pos
+            pos = buf.find(MAGIC, pos + 1)
+        return None
+
+    async def _on_packet(self, packet: bytes, *, quiet_after: bool) -> None:
+        """A whole packet with a good checksum. ``quiet_after``: nothing more
+        came behind it (a datagram alone: the air is free again)."""
+        kind = packet[2]
+        if kind in (K_DATA, K_DATA_NOACK, K_DATA_LAST, K_DATAGRAM):
+            _m, _k, msg_id, idx, count, _ln = DATA_HDR.unpack_from(packet)
+            payload = packet[DATA_HDR.size : len(packet) - CRC.size]
+            if kind == K_DATAGRAM:
+                self.stats.datagrams_in += 1
+                self._heard(len(packet))
+                if quiet_after:
+                    self._heard_at = 0.0  # (one packet, complete: the air is free)
+                await self._deliver(payload)
+            else:
+                await self._on_data(kind, msg_id, idx, count, payload)
+        elif kind == K_DATAGRAM_SHORT:
+            self.stats.datagrams_in += 1
+            self._heard(len(packet))
+            if quiet_after:
+                self._heard_at = 0.0  # (one packet, complete: the air is free)
+            await self._deliver(SHORT_MARK + packet[SHORT_HDR.size : len(packet) - CRC16.size])
+        elif kind == K_ACK:
+            _m, _k, msg_id, count, blen = ACK_HDR.unpack_from(packet)
+            bitmap = packet[ACK_HDR.size : ACK_HDR.size + blen]
+            (arrived,) = ACK_RATE.unpack_from(packet, ACK_HDR.size + blen)
+            have = {i for i in range(count) if bitmap[i // 8] >> (i % 8) & 1}
+            if msg_id in self._acked and self._sent_count.get(msg_id) == count:
+                # The receiver's whole picture (it keeps what it got): the
+                # latest answer counts, not everything any answer claimed.
+                fresh = have - self._acked[msg_id]
+                self._acked[msg_id] = have
+                sending = self._sending.get(msg_id)
+                if sending is not None and sending.item.tag and fresh:
+                    tag = sending.item.tag
+                    self._tag_acked[tag] = self._tag_acked.get(tag, 0) + sum(
+                        len(sending.parts[i]) for i in fresh
+                    )
+                self._note_delivery(float(arrived), len(fresh))
+                self._ack_events[msg_id].set()
 
     def _junk(self, n: int) -> None:
         if n > 1:

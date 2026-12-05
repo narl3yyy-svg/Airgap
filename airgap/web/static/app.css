@@ -2366,3 +2366,91 @@ li.msg-sheet-lift { list-style: none; display: flex; align-items: center; gap: 0
 .avatar-row { display: flex; align-items: center; gap: 0.75rem; }
 .avatar-row .action-btn { width: auto; }
 .avatar-preview { width: 56px; height: 56px; }
+
+/* ── Settings → Serial ── */
+.serial-hero {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.serial-hero-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.3rem; }
+.serial-hero-title { font-weight: 600; font-size: 0.95rem; color: var(--text); }
+.serial-hero small { color: var(--text-muted); font-size: 0.72rem; line-height: 1.45; }
+.switch { position: relative; display: inline-flex; flex: none; width: 46px; height: 26px; cursor: pointer; }
+.settings-panel .switch input,
+.switch input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.switch-track {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--surface-hover);
+  border: 1px solid var(--border-strong);
+  transition: background 0.2s, border-color 0.2s;
+}
+.switch-track::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+  transition: transform 0.2s, background 0.2s;
+}
+.switch input:checked + .switch-track { background: var(--accent); border-color: var(--accent); }
+.switch input:checked + .switch-track::after { transform: translateX(20px); background: #fff; }
+.switch input:focus-visible + .switch-track { box-shadow: 0 0 0 3px var(--accent-glow); }
+.serial-status { display: flex; flex-direction: column; gap: 0.55rem; }
+.serial-status:empty { display: none; }
+.serial-summary {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+.serial-summary .status-dot { flex: none; width: 9px; height: 9px; }
+.serial-summary div { min-width: 0; }
+.serial-summary strong { display: block; font-size: 0.85rem; font-weight: 600; color: var(--text); }
+.serial-summary small { display: block; color: var(--text-muted); font-size: 0.72rem; overflow-wrap: anywhere; }
+.serial-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.5rem; }
+.serial-stat {
+  min-width: 0;
+  padding: 0.55rem 0.65rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+.serial-stat span { display: block; font-size: 0.62rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); }
+.serial-stat b { display: block; margin-top: 0.15rem; font-size: 0.88rem; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.serial-stat.good b { color: var(--success); }
+.serial-stat.poor b { color: var(--warning); }
+@media (max-width: 560px) { .serial-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.serial-routes { list-style: none; display: flex; flex-direction: column; gap: 0.35rem; }
+.serial-route {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.15rem 0.6rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+.serial-route-name { font-size: 0.82rem; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.serial-route small { grid-column: 1 / -1; color: var(--text-muted); font-size: 0.72rem; }
+.route-pill { font-size: 0.62rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; padding: 0.15rem 0.5rem; border-radius: 999px; white-space: nowrap; }
+.route-pill.radio { background: rgba(62, 207, 142, 0.15); color: var(--success); }
+.route-pill.network { background: var(--accent-soft); color: #8eb8ff; }
+.route-pill.waiting { background: rgba(245, 166, 35, 0.15); color: var(--warning); }
+.route-pill.both { background: var(--surface-hover); color: var(--text-secondary); }
+.serial-warning { font-size: 0.75rem; color: var(--warning); line-height: 1.4; }
+.serial-line { white-space: pre-line; font-size: 0.75rem; color: var(--text-muted); font-family: var(--mono); overflow-wrap: anywhere; }

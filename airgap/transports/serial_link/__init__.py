@@ -50,6 +50,9 @@ from airgap.transports.serial_link.framing import (
     DATA_HDR,
     FRAG,
     FRAG_BIG,
+    FRAME_BAD,
+    FRAME_OK,
+    FRAME_SHORT,
     K_ACK,
     K_DATA,
     K_DATA_LAST,
@@ -63,10 +66,12 @@ from airgap.transports.serial_link.framing import (
     PACKET,
     SHORT_HDR,
     SHORT_MARK,
+    frame_at,
 )
 from airgap.transports.serial_link.link import SerialLink
 from airgap.transports.serial_link.stats import LinkStats
 from airgap.transports.serial_link.timing import (
+    ACK_AGAIN,
     ACK_MAX_WAIT,
     ACK_MIN_WAIT,
     ANSWER_HOLD,
@@ -109,12 +114,19 @@ from airgap.transports.serial_link.timing import (
     TURN_MIN,
     TURN_TIME,
     TURN_TIME_BULK,
+    UNANSWERED_GROWS,
     VOICE_HOLD_MAX,
     VOICE_HOLDS_BULK,
     WINDOW,
 )
 
 __all__ = [
+    "ACK_AGAIN",
+    "FRAME_BAD",
+    "FRAME_OK",
+    "FRAME_SHORT",
+    "UNANSWERED_GROWS",
+    "frame_at",
     "ACK_HDR",
     "ACK_MAX_WAIT",
     "ACK_MIN_WAIT",
