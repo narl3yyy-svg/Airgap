@@ -120,3 +120,14 @@ def test_the_page_reports_a_shared_screen() -> None:
     js = (STATIC / "calls.js").read_text(encoding="utf-8")
     assert "async function reportScreenStats()" in js and '"/api/call/stats"' in js
     assert "setInterval(screenTick, 2000)" in js
+
+
+def test_wayland_desktops_get_a_native_window() -> None:
+    """(0.20.6) As an X11 window on KDE/GNOME Wayland a shared screen reached
+    ~33 frames a second on a 60 Hz screen, as a Wayland window 57: X11 is
+    only on request now (AIRGAP_X11=1)."""
+    main = (Path(__file__).resolve().parents[1] / "desktop" / "main.js").read_text(encoding="utf-8")
+    switch = main[main.index("// Linux on Wayland (KDE Plasma, GNOME)"):]
+    switch = switch[: switch.index("\n}\n")]
+    assert 'process.env.AIRGAP_X11 === "1"' in switch
+    assert "AIRGAP_NATIVE_WAYLAND" not in switch

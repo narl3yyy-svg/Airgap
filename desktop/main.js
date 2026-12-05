@@ -17,16 +17,19 @@ const path = require("path");
 const { badgeLabel, drawBadge } = require("./badge");
 const updater = require("./updater");
 
-// Linux on Wayland (KDE Plasma, GNOME): run as an X11 window (XWayland).
-// A native Wayland window isn't told when the desktop minimizes it, so
-// minimizing couldn't put Airgap in the tray: it stayed on the taskbar.
-// Electron reads the switch only from the command line, so the app starts
-// itself again with it (once, in a split second). Screen sharing still goes
-// through the system's picker. AIRGAP_NATIVE_WAYLAND=1 keeps a Wayland window.
+// Linux on Wayland (KDE Plasma, GNOME): a native Wayland window. Screen
+// sharing then hands frames over on the graphics card: as an X11 window
+// (XWayland, before 0.20.6) a shared screen reached about 33 frames a second
+// on a 60 Hz screen, as a Wayland window 57. The cost: the desktop doesn't
+// tell a Wayland window it was minimized, so minimizing leaves Airgap on the
+// taskbar (closing the window still puts it in the tray). AIRGAP_X11=1 runs
+// it as an X11 window again (minimizing then puts it in the tray): Electron
+// reads that switch only from the command line, so the app starts itself
+// again with it, once, in a split second.
 if (process.platform === "linux"
     && (process.env.XDG_SESSION_TYPE === "wayland" || !!process.env.WAYLAND_DISPLAY)
     && !!process.env.DISPLAY  // (XWayland is there)
-    && process.env.AIRGAP_NATIVE_WAYLAND !== "1"
+    && process.env.AIRGAP_X11 === "1"
     && process.env.AIRGAP_X11_RELAUNCH !== "1"
     && !process.argv.some((a) => a.startsWith("--ozone-platform"))) {
   process.env.AIRGAP_X11_RELAUNCH = "1";

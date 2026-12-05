@@ -272,6 +272,7 @@ See [airgap/RELEASE_NOTES.md](airgap/RELEASE_NOTES.md) (0.18) and [docs/RELEASE_
 - [x] In-app updates on Linux install again (the app restarts itself as an ordinary process, so the password prompt can open) (0.20.3)
 - [x] Smooth screen sharing up to 120 fps; bitrate and frame rate follow the connection (up to 30 Mbit/s on the same Wi-Fi, 8 over the internet) (0.20.4)
 - [x] Incoming calls ring on a computer (chime, window up, notification); a CPU-limited screen share moves to VP8; screen-share figures in the log (0.20.5)
+- [x] A native Wayland window on KDE/GNOME: shared screens at the screen's full frame rate (57 instead of 33 fps on 60 Hz) (0.20.6)
 
 **Next**
 

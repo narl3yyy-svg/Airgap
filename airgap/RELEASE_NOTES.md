@@ -1,5 +1,20 @@
 # Airgap Release Notes
 
+## v0.20.6 (2026-12-05)
+
+### Screen sharing at your screen's full frame rate on Linux
+- **Twice the frames on KDE Plasma and GNOME (Wayland).** Measured on a
+  60 Hz screen sharing a game: Airgap's window ran as an X11 window there,
+  and the system could hand it only about 33 frames a second of the screen;
+  as a native Wayland window it gets 57, nearly every frame the screen
+  shows. Airgap now opens as a Wayland window on those desktops.
+- **What changes:** minimizing Airgap leaves it on the taskbar there, like
+  other apps (the desktop doesn't tell a Wayland window it was minimized).
+  Closing the window still puts Airgap in the tray. To have the X11 window
+  back (minimizing to the tray), start Airgap with `AIRGAP_X11=1`.
+- A screen share can send at most as many frames as the screen shows:
+  60 a second on a 60 Hz monitor, even if a game draws more.
+
 ## v0.20.5 (2026-12-05)
 
 ### Incoming calls ring on a computer
