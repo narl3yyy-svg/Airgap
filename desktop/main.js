@@ -600,6 +600,28 @@ ipcMain.on("airgap:notify", (event, title, body, tag) => {
   showNotification(text(title, 120), text(body, 300), text(tag, 160));
 });
 
+// A call rings: the window comes up (without taking the keyboard from what
+// you're doing) and flashes on the taskbar, and a notification says who
+// calls; the page rings. All of it stops once the call is answered,
+// declined or no longer rings.
+ipcMain.on("airgap:incoming-call", (event, on, name, what) => {
+  if (!win || win.isDestroyed() || event.sender !== win.webContents) return;
+  if (!sameOrigin(event.senderFrame?.url || "")) return;
+  const text = (v, max) => (typeof v === "string" ? v : "").replace(/\s+/g, " ").trim().slice(0, max);
+  if (on) {
+    if (!win.isVisible() || win.isMinimized()) win.showInactive();
+    if (!win.isFocused()) win.flashFrame(true);
+    showNotification(text(name, 120) || "Airgap", text(what, 120) || "Incoming call", "call-ring");
+  } else {
+    win.flashFrame(false);
+    const note = shownNotes.get("call-ring");
+    if (note) {
+      shownNotes.delete("call-ring");
+      try { note.close(); } catch (_) { /* already gone */ }
+    }
+  }
+});
+
 // ── Updates ──
 //
 // The page finds a newer release (Settings → General, or now and then by

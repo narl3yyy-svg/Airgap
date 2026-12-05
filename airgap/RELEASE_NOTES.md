@@ -1,5 +1,26 @@
 # Airgap Release Notes
 
+## v0.20.5 (2026-12-05)
+
+### Incoming calls ring on a computer
+- **You hear and see a call coming in.** On a computer an incoming call
+  made no sound, and with Airgap in the tray nothing showed. Now it rings
+  (a soft chime, for as long as the call rings), the Airgap window comes up
+  without taking the keyboard from what you're doing and flashes on the
+  taskbar, and a notification says who is calling. All of it stops once
+  you answer, decline, or the caller gives up. Phones ring as before, with
+  your ringtone.
+
+### Screen sharing
+- **A busy computer shares more smoothly.** When the video encoder can't
+  keep up (the processor limits it, twice in a row), the share moves from
+  VP9 to VP8, which needs far less processing for the same picture.
+- **Where a share loses smoothness is now in the log.** While a screen is
+  shared, Airgap writes a line every few seconds with the frames captured,
+  encoded and shown, the resolution, the bitrate, losses, and what limits
+  the encoder. That shows whether the capture, the processor, the
+  connection or the receiving device holds the frame rate back.
+
 ## v0.20.4 (2026-12-04)
 
 ### Smooth screen sharing, up to 120 frames a second

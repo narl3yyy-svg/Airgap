@@ -168,6 +168,72 @@ import * as tuning from "./call_tuning.js";
 
   const app = () => window.airgapApp || {};
 
+  /* ── Ringing on a computer ──
+   * Android rings by itself (the phone's ringtone, from its call
+   * notification). A computer had nothing to hear: the call screen only showed
+   * in the window, which may be hidden in the tray. So the page rings (a soft
+   * two-note chime, made here: no sound file), the desktop app brings its
+   * window up without taking the keyboard from you and flashes it, and a
+   * notification says who calls. The notes are scheduled on the audio clock
+   * for the whole time a call may ring: a hidden window's timers are slowed
+   * down, the audio clock isn't. */
+  const ringer = {
+    ctx: null,
+    start(seconds) {
+      this.stop();
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      try {
+        const ctx = new Ctx();
+        this.ctx = ctx;
+        ctx.resume?.().catch(() => {});
+        const out = ctx.createGain();
+        out.gain.value = 0.22;
+        out.connect(ctx.destination);
+        const note = (at, freq) => {
+          const osc = ctx.createOscillator();
+          const env = ctx.createGain();
+          osc.type = "sine";
+          osc.frequency.value = freq;
+          env.gain.setValueAtTime(0.0001, at);
+          env.gain.exponentialRampToValueAtTime(1, at + 0.015);
+          env.gain.exponentialRampToValueAtTime(0.0001, at + 0.45);
+          osc.connect(env).connect(out);
+          osc.start(at);
+          osc.stop(at + 0.5);
+        };
+        const t0 = ctx.currentTime + 0.05;
+        for (let cycle = 0; cycle * 3 < seconds; cycle++) {  // (a ring every 3 s)
+          for (let i = 0; i < 3; i++) {
+            note(t0 + cycle * 3 + i * 0.36, 1318.5);  // E6
+            note(t0 + cycle * 3 + i * 0.36 + 0.18, 1046.5);  // C6
+          }
+        }
+      } catch (_) { this.ctx = null; }
+    },
+    stop() {
+      const ctx = this.ctx;
+      this.ctx = null;
+      try { ctx?.close(); } catch (_) { /* closed */ }
+    },
+  };
+
+  /** A call rings here (``on``), or no longer does. */
+  function ringHere(on) {
+    if (window.AirgapAndroid) return;  // (the phone rings by itself)
+    const desktop = window.airgapDesktop;
+    if (on) {
+      ringer.start(RING_TIMEOUT_MS / 1000);
+      try {
+        desktop?.incomingCall?.(true, call.peerName,
+          call.video ? "Incoming video call" : "Incoming voice call");
+      } catch (_) { /* older desktop app */ }
+    } else if (ringer.ctx) {
+      ringer.stop();
+      try { desktop?.incomingCall?.(false, "", ""); } catch (_) { /* older desktop app */ }
+    }
+  }
+
   // ICE candidates can overtake the offer (separate requests). Keep them per
   // call id for a short while and hand them over when the offer arrives.
   const earlyIce = new Map();
@@ -375,6 +441,7 @@ import * as tuning from "./call_tuning.js";
     if (avatar) avatar.textContent = (call.peerName || "?").trim().charAt(0).toUpperCase() || "?";
     $("#call-incoming-actions")?.classList.toggle("hidden", mode !== "incoming");
     $("#call-active-actions")?.classList.toggle("hidden", mode === "incoming");
+    if (mode !== "incoming") ringHere(false);
     // A voice call can only be answered with voice; a video call offers both.
     $("#call-accept-video")?.classList.toggle("hidden", !call.video);
     $("#call-toggle-camera")?.classList.toggle("hidden", !call.video);
@@ -513,6 +580,116 @@ import * as tuning from "./call_tuning.js";
 
   function screenPlanFor(available) {
     return tuning.screenPlan(call.narrow ? "serial" : call.path, available, call.radio?.video || null);
+  }
+
+  async function screenTick() {
+    await retuneScreen();
+    await reportScreenStats();
+  }
+
+  /* ── A shared screen's figures ──
+   * While a screen is shared either way: the frames captured, encoded,
+   * decoded and shown, the resolution, the bitrate, what limits the encoder,
+   * losses and freezes, into the node's log (POST /api/call/stats). That is
+   * where a share that isn't smooth shows why: the capture, the encoder (the
+   * CPU), the connection or the receiving device. If the encoder can't keep
+   * up (the CPU limits it, twice in a row), the share moves from VP9 to VP8,
+   * which needs far less of it. */
+  const stats = { last: null, cpuLimited: 0 };
+
+  async function reportScreenStats() {
+    const pc = call.pc;
+    if (!pc || !(call.sharing || call.remoteScreen)) {
+      stats.last = null;
+      stats.cpuLimited = 0;
+      return;
+    }
+    let report;
+    try {
+      report = await pc.getStats();
+    } catch (_) {
+      return;
+    }
+    const cur = { at: performance.now() };
+    const codecs = new Map();
+    report.forEach((r) => {
+      if (r.type === "codec") codecs.set(r.id, r.mimeType);
+      if (r.type === "candidate-pair" && (r.nominated || r.state === "succeeded")
+          && r.availableOutgoingBitrate) cur.avail = r.availableOutgoingBitrate;
+      if (r.kind !== "video") return;
+      if (r.type === "media-source") cur.captureFps = r.framesPerSecond;
+      if (r.type === "outbound-rtp") {
+        Object.assign(cur, {
+          enc: r.framesEncoded, out: r.bytesSent, w: r.frameWidth, h: r.frameHeight,
+          limit: r.qualityLimitationReason, encoder: r.encoderImplementation,
+          encTime: r.totalEncodeTime, outCodec: r.codecId,
+        });
+      }
+      if (r.type === "inbound-rtp") {
+        Object.assign(cur, {
+          dec: r.framesDecoded, dropped: r.framesDropped, inBytes: r.bytesReceived,
+          rw: r.frameWidth, rh: r.frameHeight, freezes: r.freezeCount, lost: r.packetsLost,
+          jbDelay: r.jitterBufferDelay, jbCount: r.jitterBufferEmittedCount,
+          decoder: r.decoderImplementation, inCodec: r.codecId,
+        });
+      }
+      if (r.type === "remote-inbound-rtp") Object.assign(cur, { rLost: r.fractionLost, rtt: r.roundTripTime });
+    });
+    const last = stats.last;
+    stats.last = cur;
+    if (!last) return;
+    const secs = (cur.at - last.at) / 1000;
+    const rate = (k) => (cur[k] != null && last[k] != null ? (cur[k] - last[k]) / secs : null);
+    const line = { path: call.narrow ? "serial" : call.path };
+    if (call.sharing && cur.enc != null) {
+      Object.assign(line, {
+        sending: `${cur.w}x${cur.h}`, codec: (codecs.get(cur.outCodec) || "").replace("video/", ""),
+        captured_fps: cur.captureFps, encoded_fps: rate("enc"),
+        sent_kbps: Math.round((rate("out") || 0) * 8 / 1000),
+        encode_ms: cur.enc > last.enc ? ((cur.encTime - last.encTime) * 1000) / (cur.enc - last.enc) : null,
+        limited_by: cur.limit, encoder: cur.encoder,
+        available_kbps: cur.avail ? Math.round(cur.avail / 1000) : null,
+        their_loss_pct: cur.rLost != null ? Math.round(cur.rLost * 1000) / 10 : null,
+        rtt_ms: cur.rtt != null ? Math.round(cur.rtt * 1000) : null,
+        max_fps: call.screenKey.split(":")[2] || null,
+      });
+      stats.cpuLimited = cur.limit === "cpu" ? stats.cpuLimited + 1 : 0;
+      if (stats.cpuLimited >= 2 && /vp9/i.test(codecs.get(cur.outCodec) || "")) {
+        stats.cpuLimited = 0;
+        await useLighterCodec();
+      }
+    }
+    if (call.remoteScreen && cur.dec != null) {
+      Object.assign(line, {
+        receiving: `${cur.rw}x${cur.rh}`, in_codec: (codecs.get(cur.inCodec) || "").replace("video/", ""),
+        decoded_fps: rate("dec"), dropped_fps: rate("dropped"), freezes: (cur.freezes || 0) - (last.freezes || 0),
+        recv_kbps: Math.round((rate("inBytes") || 0) * 8 / 1000), lost_packets: (cur.lost || 0) - (last.lost || 0),
+        jitter_buffer_ms: cur.jbCount > last.jbCount
+          ? Math.round(((cur.jbDelay - last.jbDelay) * 1000) / (cur.jbCount - last.jbCount)) : null,
+        decoder: cur.decoder,
+      });
+    }
+    try {
+      fetch("/api/call/stats", {
+        method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify(line),
+      }).catch(() => {});
+    } catch (_) { /* (only figures) */ }
+  }
+
+  /** The encoder can't keep up: VP8 instead of VP9 for this share (if both
+   *  were agreed for the call; the browser keeps VP9 otherwise). */
+  async function useLighterCodec() {
+    for (const sender of [videoSender(), ...[...legs.values()].map((l) => videoSenderOf(l.pc))]) {
+      if (!sender?.getParameters) continue;
+      try {
+        const params = sender.getParameters();
+        const vp8 = (params.codecs || []).find((c) => /vp8/i.test(c.mimeType));
+        if (!vp8 || !params.encodings?.length) continue;
+        params.encodings.forEach((e) => { e.codec = vp8; });
+        await sender.setParameters(params);
+      } catch (_) { /* this browser can't switch codecs on the fly */ }
+    }
   }
 
   /** While sharing: every 2 s, the frame rate follows what the connection
@@ -873,7 +1050,7 @@ import * as tuning from "./call_tuning.js";
     clearInterval(call.linkTimer);
     call.linkTimer = setInterval(checkLink, LINK_CHECK_MS);
     clearInterval(call.screenTimer);
-    call.screenTimer = setInterval(retuneScreen, 2000);
+    call.screenTimer = setInterval(screenTick, 2000);
     clearInterval(call.clockTimer);
     call.clockTimer = setInterval(() => {
       const s = Math.floor((Date.now() - call.startedAt) / 1000);
@@ -882,6 +1059,7 @@ import * as tuning from "./call_tuning.js";
   }
 
   function reset() {
+    ringHere(false);
     clearTimeout(call.ringTimer);
     clearTimeout(call.connectTimer);
     clearInterval(call.clockTimer);
@@ -1345,11 +1523,14 @@ import * as tuning from "./call_tuning.js";
     if (window.AirgapAndroid) {
       callScreen(true);  // the phone rings by itself (call notification)
     } else {
-      app().notifyUser?.(
-        call.peerName,
-        call.video ? "Incoming video call" : "Incoming voice call",
-        { tag: `call-${from}` }
-      );
+      ringHere(true);
+      if (!window.airgapDesktop?.incomingCall) {  // (a browser: its own notification)
+        app().notifyUser?.(
+          call.peerName,
+          call.video ? "Incoming video call" : "Incoming voice call",
+          { tag: `call-${from}` }
+        );
+      }
       if (navigator.vibrate) navigator.vibrate([400, 200, 400, 200, 400]);
     }
     call.ringTimer = setTimeout(() => {

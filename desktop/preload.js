@@ -36,6 +36,9 @@ contextBridge.exposeInMainWorld("airgapDesktop", {
   notify(title, body, tag) {
     ipcRenderer.send("airgap:notify", String(title ?? ""), String(body ?? ""), String(tag ?? ""));
   },
+  incomingCall(on, name, what) {
+    ipcRenderer.send("airgap:incoming-call", !!on, String(name ?? ""), String(what ?? ""));
+  },
   onWindowState(callback) {
     onFront = typeof callback === "function" ? callback : null; // (one page, one handler)
   },

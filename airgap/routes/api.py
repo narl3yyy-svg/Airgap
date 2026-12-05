@@ -813,6 +813,38 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
             return web.json_response({"error": "unknown contact"}, status=400)
         return web.json_response(node.backend.call_link_plan(peer))
 
+    call_stats_at = [0.0]
+
+    async def call_stats(request: web.Request) -> web.Response:
+        """A shared screen's figures from the call page (sent or received:
+        frames a second, resolution, bitrate, what limits the encoder), into
+        the log: what makes a share choppy, measured where it happens."""
+        try:
+            data = await request.json()
+        except (ValueError, UnicodeDecodeError):
+            return web.json_response({"error": "expected JSON"}, status=400)
+        if not isinstance(data, dict) or len(data) > 32:
+            return web.json_response({"error": "expected a small object"}, status=400)
+        now = time.monotonic()
+        if now - call_stats_at[0] < 2.0:  # (one line every 2 s at most)
+            return web.json_response({"ok": True})
+        call_stats_at[0] = now
+        parts = []
+        for key, value in data.items():
+            if not isinstance(key, str) or not key.replace("_", "").isalnum():
+                continue
+            if isinstance(value, bool) or value is None:
+                value = str(value).lower()
+            if isinstance(value, float):
+                value = round(value, 1)
+            if isinstance(value, (int, float)):
+                parts.append(f"{key[:24]}={value}")
+            elif isinstance(value, str):
+                clean = "".join(c for c in value[:40] if c.isprintable() and c not in " =")
+                parts.append(f"{key[:24]}={clean}")
+        log.info("Call stats: %s", " ".join(parts))
+        return web.json_response({"ok": True})
+
     # ── Profile pictures ──
 
     async def avatar_get(request: web.Request) -> web.Response:
@@ -1421,6 +1453,7 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
     app.router.add_post("/api/call/signal", call_signal)
     app.router.add_get("/api/call/ice", call_ice)
     app.router.add_get("/api/call/link", call_link)
+    app.router.add_post("/api/call/stats", call_stats)
     app.router.add_get("/api/settings", settings_get)
     app.router.add_post("/api/settings", settings_post)
     app.router.add_get("/api/browse", browse_folders)

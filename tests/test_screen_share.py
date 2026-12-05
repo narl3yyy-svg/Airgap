@@ -56,7 +56,7 @@ def test_the_screen_follows_the_connection(tmp_path: Path) -> None:
 def test_the_page_retunes_while_sharing() -> None:
     js = (STATIC / "calls.js").read_text(encoding="utf-8")
     assert "tuning.screenCaptureConstraints()" in js
-    assert "setInterval(retuneScreen, 2000)" in js and "clearInterval(call.screenTimer)" in js
+    assert "setInterval(screenTick, 2000)" in js and "clearInterval(call.screenTimer)" in js
     assert "frameRate: { ideal: 12, max: 15 }" not in js  # (the old 15 fps cap)
 
 
@@ -76,3 +76,47 @@ def test_the_node_says_which_path_the_call_takes() -> None:
     serial = plan(SimpleNamespace(transport="serial"), False)
     assert serial["narrow"] is True and serial["path"] == "serial"
     assert plan(None, False) == {"narrow": False, "path": "internet"}
+
+
+async def test_screen_figures_go_into_the_log(caplog: pytest.LogCaptureFixture) -> None:
+    """The call page reports a shared screen's figures; the node logs them,
+    cleaned, at most one line every 2 seconds."""
+    import logging
+    from unittest.mock import MagicMock
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    import airgap.web.server  # noqa: F401  (the app's import order)
+    from airgap.routes.api import register_api_routes
+
+    app = web.Application()
+    register_api_routes(app, MagicMock())
+    caplog.set_level(logging.INFO)
+    async with TestClient(TestServer(app)) as client:
+        figures = {"sending": "1920x1080", "encoded_fps": 58.43, "limited_by": "cpu",
+                   "bad key!": 1, "note": "a b=c\n", "nested": {"x": 1}}
+        assert (await client.post("/api/call/stats", json=figures)).status == 200
+        assert (await client.post("/api/call/stats", json=figures)).status == 200  # (too soon)
+        assert (await client.post("/api/call/stats", data="nope")).status == 400
+        assert (await client.post("/api/call/stats", json=list(range(3)))).status == 400
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Call stats:")]
+    assert lines == ["Call stats: sending=1920x1080 encoded_fps=58.4 limited_by=cpu note=abc"]
+
+
+def test_a_computer_rings_and_says_who_calls() -> None:
+    """(0.20.5) A computer had no sound and, with the window in the tray,
+    nothing to see when a call came in."""
+    js = (STATIC / "calls.js").read_text(encoding="utf-8")
+    assert "function ringHere(on)" in js and "ringer.start(RING_TIMEOUT_MS / 1000)" in js
+    assert "ringHere(false);" in js[js.index("function reset() {"):]  # (stops on hang-up)
+    desktop = Path(__file__).resolve().parents[1] / "desktop"
+    main = (desktop / "main.js").read_text(encoding="utf-8")
+    assert 'ipcMain.on("airgap:incoming-call"' in main and "win.flashFrame(true)" in main
+    assert "incomingCall(on, name, what)" in (desktop / "preload.js").read_text(encoding="utf-8")
+
+
+def test_the_page_reports_a_shared_screen() -> None:
+    js = (STATIC / "calls.js").read_text(encoding="utf-8")
+    assert "async function reportScreenStats()" in js and '"/api/call/stats"' in js
+    assert "setInterval(screenTick, 2000)" in js

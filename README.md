@@ -271,6 +271,7 @@ See [airgap/RELEASE_NOTES.md](airgap/RELEASE_NOTES.md) (0.18) and [docs/RELEASE_
 - [x] Voice over a lossy radio: loss reports riding along, a spare copy of the previous packet from 8 % loss; a damaged packet or a lost answer no longer stalls the link; Settings → Serial redesigned with live status per contact (0.20.1)
 - [x] In-app updates on Linux install again (the app restarts itself as an ordinary process, so the password prompt can open) (0.20.3)
 - [x] Smooth screen sharing up to 120 fps; bitrate and frame rate follow the connection (up to 30 Mbit/s on the same Wi-Fi, 8 over the internet) (0.20.4)
+- [x] Incoming calls ring on a computer (chime, window up, notification); a CPU-limited screen share moves to VP8; screen-share figures in the log (0.20.5)
 
 **Next**
 
