@@ -57,10 +57,9 @@ def _on_tcp(x: MessagingBackend, y: MessagingBackend) -> bool:
 
 async def _serial(node: MessagingBackend, on: bool) -> None:
     """What saving Settings → Serial does (``AirgapNode.apply_settings``)."""
+    was_on = node.config.enable_serial
     node.config.enable_serial = on
-    await node.apply_serial_transport()
-    if on:
-        await node.close_network_sessions()
+    await node.serial_setting_changed(was_on)
 
 
 @pytest.mark.slow
@@ -89,33 +88,58 @@ async def test_a_file_moving_on_the_radio_finishes_on_wifi_once_serial_is_off(
 
 
 @pytest.mark.slow
-async def test_serial_on_means_serial_only_and_off_means_the_network(radio_pair: Any) -> None:
-    """One phone turns serial off: the other, still on serial, refuses it on
-    the network (no failover). Both off: the network. Both on again: the
-    network session is closed and they're back on the serial device."""
+async def test_serial_on_both_is_the_radio_and_off_on_one_is_the_network(
+    radio_pair: Any,
+) -> None:
+    """The rule: both on → the radio only; one off → the network (each tells
+    the other); both on again → back to the radio, and the network session
+    closes."""
     a, b, _bridge = radio_pair
     ah, bh = a.identities["tcp"].hash_id, b.identities["tcp"].hash_id
+    assert a.radio_only(bh) and b.radio_only(ah)  # (a radio session: both on)
     _learn_addresses(a, b)
-    await _serial(a, False)
-    assert a.serial_transport is None and not a.serial_only(bh) and b.serial_only(ah)
-    assert b.tcp_transport is not None
-    await a.connect_to_peer(bh, host="127.0.0.1", port=b.tcp_transport.port, force=True)
-    await asyncio.sleep(4)
-    assert not _on_tcp(b, a) and not _on_tcp(a, b)  # refused: b uses serial only
-    await _serial(b, False)
-    await a.connect_to_peer(bh, host="127.0.0.1", port=b.tcp_transport.port, force=True)
+    await _serial(a, False)  # (b still on)
+    assert a.serial_transport is None and not a.radio_only(bh)
+    assert await wait_for(lambda: b.peer_serial(ah) is False, timeout=20)  # (told over the radio)
+    assert not b.radio_only(ah)
     assert await wait_for(lambda: _on_tcp(a, b) and _on_tcp(b, a), timeout=30)
     await a.send_message(bh, "over the network")
     assert await wait_for(
         lambda: any(m["text"] == "over the network" for m in b.get_messages()), timeout=20)
-    for node in (a, b):
-        await _serial(node, True)
-    assert not _on_tcp(a, b) and not _on_tcp(b, a)  # closed at once
-    assert await wait_for(lambda: _on_radio(a, b) and _on_radio(b, a), timeout=60)
+    await _serial(a, True)  # (both on again)
+    assert await wait_for(lambda: b.peer_serial(ah) is True and a.peer_serial(bh) is True,
+                          timeout=20)
+    assert await wait_for(lambda: _on_radio(a, b) and _on_radio(b, a), timeout=90)
     await b.send_message(ah, "over serial")
     assert await wait_for(
         lambda: any(m["text"] == "over serial" for m in a.get_messages()), timeout=30)
     assert not any(link.transport == "tcp" for n in (a, b) for link in n._links.values())
+
+
+@pytest.mark.slow
+async def test_a_contact_with_serial_off_is_let_in_over_the_network(radio_pair: Any) -> None:
+    """Their "serial off" never arrived (b still thinks they're on): their
+    network session is let in all the same, and says it once it is up."""
+    a, b, _bridge = radio_pair
+    ah, bh = a.identities["tcp"].hash_id, b.identities["tcp"].hash_id
+    _learn_addresses(a, b)
+    send_route = a.send_route
+
+    async def lost(link: Any) -> None:  # (a's "serial off" is lost on the air)
+        return None
+
+    a.send_route = lost  # type: ignore[method-assign]
+    await _serial(a, False)
+    a.send_route = send_route  # type: ignore[method-assign]
+    for link in list(b._links.values()):
+        await b._teardown_link(link.hash_id)  # (b's radio session gone, too)
+    assert b.peer_serial(ah) is True and b.serial_on()
+    assert b.tcp_transport is not None
+    await a.connect_to_peer(bh, host="127.0.0.1", port=b.tcp_transport.port, force=True)
+    assert await wait_for(lambda: _on_tcp(a, b) and _on_tcp(b, a), timeout=30)
+    assert await wait_for(lambda: b.peer_serial(ah) is False, timeout=20)
+    await asyncio.sleep(2)
+    assert _on_tcp(a, b) and _on_tcp(b, a)  # (and it stays)
 
 
 async def test_a_session_over_the_internet_moves_to_a_shared_wifi(

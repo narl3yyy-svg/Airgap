@@ -45,6 +45,7 @@ class RadioBridge:
         self.write_cost = write_cost
         self.rnd = random.Random(seed)
         self.gens: dict[int, str] = {}
+        self._last_gen = 0
         self.rx: dict[str, list[tuple[float, bytes]]] = {p: [] for p in PORTS}
         self.tx_free: dict[str, float] = dict.fromkeys(PORTS, 0.0)  # when each wire is free
         self.rx_free: dict[str, float] = dict.fromkeys(PORTS, 0.0)
@@ -56,7 +57,10 @@ class RadioBridge:
                            for i, p in enumerate(PORTS)])
 
     def open(self, port: str, baud: int, ask: bool) -> int:
-        gen = len(self.gens) + 1
+        # (A new number every time: one closed and opened again must not
+        # take the number the other side still holds.)
+        self._last_gen += 1
+        gen = self._last_gen
         self.gens[gen] = port
         return gen
 

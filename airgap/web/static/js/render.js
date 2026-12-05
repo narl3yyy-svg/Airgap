@@ -357,9 +357,9 @@ export function renderStatus(data) {
   }
 
   if (state.settings && Object.keys(state.settings).length) {
-    if (!$("#settings-window")?.classList.contains("hidden") || state.settingsFormDirty) {
-      fillSettingsForm(state.settings);
-    }
+    // (The settings form is filled when Settings opens, never here: a status
+    // refresh every few seconds would undo what you changed but haven't
+    // saved yet.)
     showSetupIfNeeded(state.settings);
     applyClockVisibility();
   }

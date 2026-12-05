@@ -33,7 +33,7 @@ gets 2 KB/s across carries with room for the other side's voice.
 
 What else a call sends is kept off a slow line: the packets of a pause
 (``_skip_quiet``), and the copies of the browsers' key exchange
-(``SETUP_RESEND_AFTER``). The serial link (``serial_link.py``) sends voice
+(``SETUP_RESEND_AFTER``). The serial link (``transports/serial_link``) sends voice
 before everything else, never more than the line carries (what is too old
 is dropped, not queued: a call must not fall behind), and holds file data
 back while somebody talks.

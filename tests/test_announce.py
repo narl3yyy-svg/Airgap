@@ -28,6 +28,9 @@ class _AnnounceBackend(AnnounceMixin):
         self._on_peer_discovered = None
         self._running = True
 
+    def serial_on(self) -> bool:
+        return bool(self.config.enable_serial)
+
 
 @pytest.mark.asyncio
 async def test_announce_tcp_broadcasts() -> None:

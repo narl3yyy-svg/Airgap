@@ -578,6 +578,48 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
             },
         )
 
+    async def transfers_bundle(request: web.Request) -> web.StreamResponse:
+        """Several received files as one archive, one download ("Save all"):
+        ``?ids=<id>,<id>…&name=…``. A .lode where Lode is installed, else a .zip."""
+        from urllib.parse import quote
+
+        from airgap.core.messaging.models import TransferState
+        from airgap.utils import bundle
+        from airgap.utils.files import folder_zip_temp_dir
+
+        ids = [t for t in request.rel_url.query.get("ids", "").split(",") if t]
+        if not ids or len(ids) > bundle.MAX_FILES or not all(map(is_valid_transfer_id, ids)):
+            return web.json_response({"error": "ids: 1 to 200 transfer ids"}, status=400)
+        files: list[tuple[str, Path]] = []
+        for transfer_id in dict.fromkeys(ids):
+            transfer = node.backend._transfers.get(transfer_id)
+            path = node.backend.transfer_file_path(transfer_id) if transfer else None
+            if transfer is None or path is None or transfer.state != TransferState.COMPLETE:
+                return web.json_response({"error": f"{transfer_id}: not a received file"},
+                                         status=404)
+            files.append((transfer.filename or path.name, path))
+        name = request.rel_url.query.get("name", "") or "Airgap files"
+        try:
+            archive, fname = await bundle.build(files, name, folder_zip_temp_dir())
+        except (OSError, ValueError) as exc:
+            return web.json_response({"error": f"Couldn't pack the files: {exc}"}, status=500)
+        try:
+            response = web.StreamResponse(headers={
+                "Cache-Control": "no-store",
+                "Content-Disposition":
+                    f'attachment; filename="{quote(fname)}"; filename*=UTF-8\'\'{quote(fname)}',
+                "Content-Type": "application/octet-stream",
+                "Content-Length": str(archive.stat().st_size),
+            })
+            await response.prepare(request)
+            with archive.open("rb") as fh:
+                while chunk := await asyncio.to_thread(fh.read, 1024 * 1024):
+                    await response.write(chunk)
+            await response.write_eof()
+            return response
+        finally:
+            archive.unlink(missing_ok=True)
+
     async def pairing_card(request: web.Request) -> web.Response:
         from airgap.core.messaging.pairing import PairingError
 
@@ -1358,6 +1400,7 @@ def register_api_routes(app: web.Application, node: AirgapNode) -> None:
     app.router.add_post("/api/transfer", send_file)
     app.router.add_post("/api/transfer-folder", send_folder)
     app.router.add_get("/api/transfers", transfers)
+    app.router.add_get("/api/transfers/bundle", transfers_bundle)
     app.router.add_get("/api/transfers/{transfer_id}/file", transfer_file)
     app.router.add_post("/api/transfers/{transfer_id}/cancel", cancel_transfer)
     app.router.add_post("/api/transfers/{transfer_id}/download", download_transfer)

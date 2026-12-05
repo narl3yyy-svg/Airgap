@@ -16,58 +16,40 @@ export function serialThroughput(link) {
   return ` · now ↑ ${formatSpeed(up) || "0 B/s"} ↓ ${formatSpeed(down) || "0 B/s"}`;
 }
 
-/** The radios hear each other but no session forms: say why (the radio
- *  only connects contacts). */
-export function radioQuietReason(serial) {
-  const names = (list) => list.join(", ");
-  const noKey = serial.radio_no_key || [];
-  if (serial.contacts === 0) {
-    return "Hearing another radio, but you have no contacts: the radio only connects contacts. "
-      + "Pair with that device first (Pair, or Add Contact).";
-  }
-  if (serial.radio_calls > 0) {
-    return "Hearing the other radio — connecting… (only a device that is one of your contacts connects)";
-  }
-  if (noKey.length) {
-    return `Hearing the other radio, but ${names(noKey)} ${noKey.length === 1 ? "hasn't" : "haven't"} `
-      + "connected with you even once yet, so the radio can't recognise them. Their first "
-      + "connection is over the network (Wi-Fi, VPN or internet), or pair in person; after that "
-      + "only the radio is used.";
-  }
-  return "Hearing the other radio — your contacts are connected over it already.";
+/** Each contact's way in plain words (core/radio/device.py _contact_routes). */
+export function contactRouteLines(serial) {
+  return (serial?.contacts || []).map((c) => `${c.name}: ${c.text}`);
 }
 
 export function renderSerialLink(serial) {
   const el = $("#serial-link-status");
   if (!el) return;
-  const link = serial?.link || {};
-  if (!serial || !serial.active || !Object.keys(link).length) {
-    el.textContent = "";
-    el.className = "net-status";
+  if (!serial || !serial.active) {
+    el.textContent = serial?.error || "";
+    el.className = `net-status ${serial?.error ? "warn" : ""}`;
     serialSample = null;
     return;
   }
+  const link = serial.link || {};
   const kb = (n) => (n >= 10240 ? `${Math.round(n / 1024)} KB` : `${n} B`);
   const ago = link.last_rx ? Math.max(0, Math.round(Date.now() / 1000 - link.last_rx)) : null;
-  const peers = serial.peers || [];
-  const lines = [
-    peers.length
-      ? `Connected over the radio: ${peers.join(", ")}`
-      : link.packets_in
-        ? radioQuietReason(serial)
-        : "Port open — nothing heard from the other radio yet",
+  const lines = contactRouteLines(serial);
+  if (!lines.length) {
+    lines.push("No contacts yet: the serial device only connects contacts. Pair first (Pair, or Add Contact).");
+  }
+  lines.push(
     `Sent ${kb(link.bytes_out || 0)} · received ${kb(link.bytes_in || 0)} · ${link.packets_in || 0} good / ${link.bad_packets || 0} bad packets · ${link.resent || 0} resent`
       + (ago !== null ? ` · last heard ${ago}s ago` : "")
       + serialThroughput(link)
       + (link.rate ? ` · pace ${formatSpeed(link.rate)}` : ""),
-  ];
+  );
   if ((link.bytes_in || 0) > 200 && !link.packets_in) {
     lines.push("Data arrives but none of it is readable: check both sides use the same baud rate, and the radios are in transparent serial mode.");
   } else if ((link.bytes_out || 0) > 2000 && !(link.bytes_in || 0)) {
-    lines.push("Nothing comes back: is the other phone's serial on, with the same baud rate? Are the radios paired (same channel / net ID / air speed)?");
+    lines.push("Nothing comes back: is the other device's serial on, with the same baud rate? Are the radios paired (same channel / net ID / air speed)?");
   }
   el.textContent = lines.join("\n");
-  el.className = `net-status ${peers.length ? "ok" : ""}`;
+  el.className = `net-status ${(serial.peers || []).length ? "ok" : ""}`;
 }
 
 /* Your Tor address under your hash ID: shortened, tap copies all of it. */

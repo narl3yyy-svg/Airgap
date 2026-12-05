@@ -58,7 +58,6 @@ export const state = {
   interfaces: [],
   transfers: {},
   messageCache: [],
-  settingsFormDirty: false,
   interfacesLoaded: false,
   timezones: [],
   contactMenuTarget: null,

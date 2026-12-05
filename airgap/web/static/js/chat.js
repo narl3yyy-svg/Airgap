@@ -1,4 +1,5 @@
 /* Airgap Chat UI: Chat search and the message list. (Split from app.js; see main.js for the load order.) */
+import { morphHtml } from "./morph.js";
 import { $, escapeHtml, hashColor, mediaMsgType, state } from "./core.js";
 import { formatDate, formatTime, isOutgoing, toast } from "./api.js";
 import { memberName } from "./groups.js";
@@ -263,8 +264,9 @@ export function renderMessages(msgs, { preserveScroll = false, scrollToBottom = 
   }
 
   html += preparingHtml(state.selectedPeer);
-  el.innerHTML = html || '<div class="empty-hint" style="text-align:center;padding:2rem">No messages yet — say hello!</div>';
-  el.querySelectorAll("[data-media-open]").forEach((btn) => {
+  // (Only what changed: rebuilding everything reloaded every picture.)
+  const added = morphHtml(el, html || '<div class="empty-hint" style="text-align:center;padding:2rem">No messages yet — say hello!</div>');
+  added.filter((n) => n.matches("[data-media-open]")).forEach((btn) => {
     btn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -412,9 +414,10 @@ export async function saveTransferFile(transferId, url, filename) {
   await saveDownload(url, filename);
 }
 
-/** Every photo/video of an album, the original files (never shrunk):
- * Android asks for a folder once; Chrome/Edge too; other browsers download
- * each one to the downloads folder. */
+/** Every photo/video of an album, the original files (never shrunk).
+ * Android: one "choose a folder" window, the files saved into it. Desktop
+ * app and browsers: one archive (.lode where Lode is installed, else .zip),
+ * so there is one "Save as" window, not one per file. */
 export async function saveAllTransfers(items) {
   if (!items.length) return;
   const bridge = window.AirgapAndroid;
@@ -423,57 +426,23 @@ export async function saveAllTransfers(items) {
     if (err) toast(err, "error");
     return;
   }
-  const url = (tid) => `/api/transfers/${encodeURIComponent(tid)}/file?download=1`;
-  if (typeof window.showDirectoryPicker === "function") {
-    let dir = null;
-    try {
-      dir = await window.showDirectoryPicker({ mode: "readwrite" });
-    } catch (e) {
-      if (e?.name === "AbortError") return;
-    }
-    if (dir) {
-      let saved = 0;
-      for (const it of items) {
-        try {
-          const name = await freeName(dir, it.filename);
-          const res = await fetch(url(it.tid), { credentials: "same-origin" });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const handle = await dir.getFileHandle(name, { create: true });
-          await res.body.pipeTo(await handle.createWritable());
-          saved++;
-        } catch (_) { /* counted below */ }
-      }
-      toast(saved === items.length ? `Saved ${saved} files to “${dir.name}”`
-        : `Saved ${saved} of ${items.length} files to “${dir.name}”`, saved ? "info" : "error");
-      return;
-    }
+  if (items.length === 1) {
+    const it = items[0];
+    await saveTransferFile(it.tid, `/api/transfers/${encodeURIComponent(it.tid)}/file?download=1`, it.filename);
+    return;
   }
-  for (const it of items) {
-    const a = document.createElement("a");
-    a.href = url(it.tid);
-    a.download = it.filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    await new Promise((r) => setTimeout(r, 400));  // (browsers drop downloads started all at once)
-  }
-  toast(`Downloading ${items.length} files`);
-}
-
-/** "photo.jpg", or "photo (2).jpg" when the folder already has one. */
-export async function freeName(dir, filename) {
-  const dot = filename.lastIndexOf(".");
-  const stem = dot > 0 ? filename.slice(0, dot) : filename;
-  const ext = dot > 0 ? filename.slice(dot) : "";
-  for (let n = 1; n < 1000; n++) {
-    const name = n === 1 ? filename : `${stem} (${n})${ext}`;
-    try {
-      await dir.getFileHandle(name);
-    } catch (_) {
-      return name;  // (not there yet)
-    }
-  }
-  return `${stem} (${Date.now()})${ext}`;
+  const day = new Date().toISOString().slice(0, 10);
+  const params = new URLSearchParams({
+    ids: items.map((it) => it.tid).join(","),
+    name: `Airgap ${items.length} files ${day}`,
+  });
+  toast(`Packing ${items.length} files into one archive…`);
+  const a = document.createElement("a");
+  a.href = `/api/transfers/bundle?${params}`;
+  a.download = "";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 /** Desktop: save a download through the file picker when there is one. */

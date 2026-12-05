@@ -82,6 +82,9 @@ class TrustedPeer:
     # They told us (inside the session) that they have verified *us*. Only a
     # hint for the app (who still has to verify whom); it grants nothing.
     verified_me: bool = False
+    # Their serial setting (Settings → Serial), as they last told us inside
+    # the session; None: not said yet (core/radio/route.py).
+    serial_on: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -221,6 +224,7 @@ class TrustedStore:
         pq_expect: str | None = None,
         verified: str | None = None,
         verified_me: bool | None = None,
+        serial_on: bool | None = None,
     ) -> TrustedPeer | None:
         peer = self._peers.get(hash_id)
         if not peer:
@@ -255,5 +259,7 @@ class TrustedStore:
             peer.verified = verified
         if verified_me is not None:
             peer.verified_me = verified_me
+        if serial_on is not None:
+            peer.serial_on = serial_on
         self.save()
         return peer

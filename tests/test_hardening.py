@@ -59,7 +59,7 @@ async def test_a_stranger_on_the_radio_cant_replace_a_contacts_session(
 async def test_a_replayed_beacon_doesnt_drop_the_radio_session(
     radio_pair: Any, monkeypatch: Any  # noqa: F811
 ) -> None:
-    from airgap.core.messaging import radio
+    from airgap.core.radio import beacons as radio
 
     monkeypatch.setattr(radio, "RADIO_SESSION_SETTLE", 0.0)
     a, b, _bridge = radio_pair

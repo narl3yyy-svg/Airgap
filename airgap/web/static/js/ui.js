@@ -165,7 +165,6 @@ export function openSettings() {
   }
   panel.classList.remove("hidden");
   panel.setAttribute("aria-hidden", "false");
-  state.settingsFormDirty = true;
   const s = state.settings || {};
   fillSettingsForm(s);
   loadSerialSettings(s.serial_port || "", s.serial_baud || 57600);
@@ -176,7 +175,6 @@ export function closeSettings() {
   if (!panel) return;
   panel.classList.add("hidden");
   panel.setAttribute("aria-hidden", "true");
-  state.settingsFormDirty = false;
   if (isAndroidApp()) {
     setAndroidView("sidebar", { skipHistory: true });
   }

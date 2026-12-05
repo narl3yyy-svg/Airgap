@@ -150,17 +150,17 @@ telemetry radios, LoRa or ESP32 serial bridges), no network at all.
 - **Which adapter:** *Automatic* (default) uses the adapter plugged in most
   recently and moves to a new one as soon as it's plugged in. Picking one
   saves it; the trash icon next to the list forgets it (back to Automatic).
-- **The setting decides, nothing switches by itself (0.19.7).** With
-  *Settings → Serial* on, your contacts are reached over the serial device
-  and nothing else, even when there is Wi-Fi or mobile data; a contact that
-  tries over the network is refused. With it off, Airgap uses Wi-Fi/LAN when
-  you share one and the internet (mobile data) otherwise, and moves to the
-  better of those two by itself. Both devices need the same choice. Turning
-  serial on closes network sessions with your contacts at once; turning it
-  off reconnects over the network, and a file that was moving carries on
-  there. One exception: a contact that has never connected with you has no
-  key the radio could recognise it by, so pairing and that first connection
-  happen over the network; after that only the serial device is used.
+- **Both on: serial. One off: the network (0.20.0).** Each device tells its
+  contacts whether its *Settings → Serial* is on. A contact who has it on
+  too is reached over the serial device and nothing else, even when there is
+  Wi-Fi or mobile data. A contact who has it off is reached over Wi-Fi/LAN
+  when you share one and the internet (mobile data) otherwise, whatever your
+  own setting. Changing the setting moves your sessions at once (a file that
+  was moving carries on over the other path). Both on but out of radio
+  range: no connection until the radios hear each other (*Settings → Serial*
+  says so per contact). One exception: a contact that has never connected
+  with you has no key the radio could recognise it by, so pairing and that
+  first connection happen over the network.
 - **PC:** `./run.sh web --serial` finds the USB radio itself (`/dev/ttyUSB*` or `/dev/ttyACM*` on Linux, `COMn` on Windows). To pick one: `./run.sh web --serial --serial-port /dev/ttyACM0` (or `COM3`).
 - Contacts are the **same contacts** as over Wi-Fi, and **only contacts**:
   nobody is discovered over the radio. Phones send private *beacons* that
@@ -203,12 +203,13 @@ telemetry radios, LoRa or ESP32 serial bridges), no network at all.
   the sender paces at that speed, sends only the missing packets again, and
   backs off only when losses pile up at the end of bursts (an overflowing
   radio buffer), not for random noise
-  (`airgap/transports/serial_link.py`). The answering phone shows the
+  (`airgap/transports/serial_link/`). The answering phone shows the
   contact as connected only once the other side proves it has the session.
-- *Settings → Serial* shows live stats (sent/received, good/bad packets,
-  resends, last heard) and says what's wrong: bad packets only means a baud
-  rate mismatch; nothing received means the radios aren't paired (channel,
-  net ID, air speed) or the other side is off.
+- *Settings → Serial* shows, for each contact, which way it is reached and
+  why (over the radio, serial off on their side, not in radio range yet),
+  live stats (sent/received, good/bad packets, resends, last heard) and what's
+  wrong: bad packets only means a baud rate mismatch; nothing received means
+  the radios aren't paired (channel, net ID, air speed) or the other side is off.
 
 ## CLI messaging
 

@@ -120,7 +120,7 @@ class PathsMixin:
             # (A session on the serial device stays there: the serial setting
             # decides, not this.)
             far = self._link_over_internet(link)
-            if not link.up or not (far or self._link_on_tor(link)) or self.serial_only(hash_id):
+            if not link.up or not (far or self._link_on_tor(link)) or self.radio_only(hash_id):
                 continue
             if far and self.call_active(hash_id):
                 continue  # (not in the middle of a call: it moves afterwards)
@@ -158,7 +158,7 @@ class PathsMixin:
         link = self.get_link(hash_id)
         if not link or not link.handshake_complete or not self.tcp_transport:
             return
-        if not self._link_on_tor(link) or self.serial_only(hash_id):
+        if not self._link_on_tor(link) or self.radio_only(hash_id):
             return
         if self._me_hash() > hash_id and punch:
             # The other side leads hole punching: ask it to start a round now.
@@ -179,7 +179,7 @@ class PathsMixin:
     ) -> None:
         """Dial the contact's LAN/VPN addresses, else punch through the NATs
         (``lan_only``: only addresses on a network we're on ourselves)."""
-        if not self.tcp_transport or self.serial_only(hash_id):
+        if not self.tcp_transport or self.radio_only(hash_id):
             return
         candidates = self._direct_candidates(hash_id)
         if lan_only:

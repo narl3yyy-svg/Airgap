@@ -149,7 +149,7 @@ export function mungeVideoSdp(sdp, o = current) {
 /* ── Calls over a serial radio ──
  *
  * The node measures what the line carries and plans the call for it
- * (airgap/core/messaging/radio_calls.py, call_plan): `voice` is
+ * (airgap/core/radio/calls.py, call_plan): `voice` is
  * { ptime, bitrate, playback, fec }, `video` (only on a fast line) is
  * { bitrate, width, height, fps }. Every byte counts: a radio that gets
  * 2 KB/s across carries 6 kbit/s Opus in 120 ms packets and nothing else.

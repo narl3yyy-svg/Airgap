@@ -1,27 +1,27 @@
-"""Contacts over a serial radio: private beacons, and the session on the air.
+"""Finding contacts in radio range: private beacons, and dialing them.
 
 Nobody is discovered over the radio. A device only sends *beacons* that name,
-privately, the contacts it has no session with on the radio (see
-:mod:`airgap.core.protocol.beacon`): strangers in range learn nothing, and
-an untrusted device can't start anything. A contact that finds
-itself named answers with a beacon of its own and the two connect with the
-normal signed, quantum-safe handshake over the radio:
+privately, the contacts the radio looks for (:meth:`RouteMixin.radio_wanted`:
+both have serial on, or the contact hasn't said): strangers in range learn
+nothing, and an untrusted device can't start anything (see
+:mod:`airgap.core.protocol.beacon`). A contact that finds itself named answers
+with a beacon of its own and the two connect with the normal signed,
+quantum-safe handshake over the radio.
 
-- the serial setting decides the path, nothing switches by itself: with
-  serial on (Settings → Serial), contacts are reached over the serial device
-  and nothing else (``serial_only``), whatever Wi-Fi or mobile data there is;
-  with it off, over Wi-Fi/LAN first and the internet second (``paths.py``).
-  A session that was up on the network when serial was turned on is closed;
+What was learned on real and simulated radios, and kept:
+
 - the lower identity hash dials at once; the other one dials too if nothing
-  happened after ``RADIO_DIAL_GRACE`` (so a lost handshake never leaves the
-  pair stuck);
+  happened after ``RADIO_DIAL_GRACE`` (a lost handshake never leaves the pair
+  stuck);
 - the answering side counts the session as up only once the other side
   proves it has it (its first encrypted message): on a lossy radio the
   handshake answer can be lost;
 - a beacon naming us from a contact we have a radio session with means their
   side doesn't have it (app restarted, a lost answer): ours is dropped and the
   two connect again, instead of one phone showing "connected" and the other
-  not, for good.
+  not, for good;
+- beacons and their answers go at random moments: two radios without their
+  own medium access that start together would otherwise collide every time.
 """
 
 from __future__ import annotations
@@ -32,7 +32,6 @@ import time
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
 
-from airgap.core.messaging.links import PeerLink
 from airgap.core.protocol import beacon
 from airgap.core.protocol.messages import MessageType, build_header
 from airgap.utils.logging import get_logger
@@ -40,6 +39,7 @@ from airgap.utils.tasks import spawn
 
 if TYPE_CHECKING:
     from airgap.core.messaging.backend import MessagingBackend
+    from airgap.core.messaging.links import PeerLink
 
 log = get_logger(__name__)
 
@@ -68,7 +68,7 @@ def _quiet(task: asyncio.Future[Any]) -> None:
         log.info("Serial connect failed: %s", exc)
 
 
-class RadioMixin:
+class BeaconMixin:
     """Private beacons and connecting to contacts in radio range."""
 
     def _init_radio(self: MessagingBackend) -> None:
@@ -89,31 +89,6 @@ class RadioMixin:
         self._beacon_caps: dict[str, tuple[bool, bool]] = {}
 
     # ── State ──
-
-    def serial_only(self: MessagingBackend, hash_id: str | None = None) -> bool:
-        """Serial is on in Settings: contacts are reached over the serial
-        device and nothing else, even with Wi-Fi or mobile data there. With a
-        ``hash_id``: that goes for this contact (one that never connected even
-        once has no key the radio could recognise it by: its first connection
-        is over the network; so is pairing with someone new)."""
-        if not self.config.enable_serial:
-            return False
-        if hash_id is None:
-            return True
-        peer = self.trusted.get(hash_id)
-        return bool(peer and not peer.blocked and peer.public_key)
-
-    async def close_network_sessions(self: MessagingBackend) -> None:
-        """Serial was just turned on: sessions with contacts over Wi-Fi or the
-        internet end now (the radio connects them again)."""
-        for hash_id, link in list(self._links.items()):
-            if link.transport != "tcp" or not self.serial_only(hash_id):
-                continue
-            log.info("Serial is on — closing the network session with %s", hash_id[:8])
-            name, was_up = link.peer_name, link.up
-            await self._teardown_link(hash_id)
-            if was_up and self._on_link_down:
-                await self._on_link_down(hash_id, name)
 
     def _radio_key(self: MessagingBackend, hash_id: str) -> bytes | None:
         peer = self.trusted.get(hash_id)
@@ -209,10 +184,11 @@ class RadioMixin:
         )
 
     def _radio_wanted(self: MessagingBackend) -> list[str]:
-        """Contacts with no session on the radio (the beacons name them)."""
+        """Contacts the radio looks for and has no session with (the beacons
+        name them)."""
         out = []
         for peer in self.trusted.list_peers():
-            if peer.blocked:
+            if not self.radio_wanted(peer.hash_id):
                 continue
             if self._beats_radio(self.get_link(peer.hash_id)):
                 self._radio_waiting.pop(peer.hash_id, None)
@@ -306,6 +282,7 @@ class RadioMixin:
                 self._note_beacon_caps(peer.hash_id, heard, key)
         for hash_id in named:
             self._radio_newest[hash_id] = heard.timestamp
+            self.note_peer_serial(hash_id, True)  # (they beacon: theirs is on)
         if not named:
             return  # not for us (or not a contact): no answer, nothing learnt
         log.debug("Radio beacon from %s", ", ".join(h[:8] for h in named))

@@ -18,8 +18,8 @@ directly:
   own, and dials itself only if nothing happened after ``LAN_DIAL_GRACE``). The
   session is the normal signed, quantum-safe handshake: a copied beacon
   re-sent from elsewhere gets nowhere;
-- a session over Tor moves to the LAN (with serial on in Settings, contacts
-  are reached over the serial device only: no beacons name them, and theirs
+- a session over Tor moves to the LAN (a contact that both have serial on
+  for is reached over the radio only: no beacons name it, and its beacons
   aren't answered); a beacon naming us from a
   contact we have a LAN session with means theirs is gone (restarted): ours
   is checked at once;
@@ -87,11 +87,11 @@ class LanMixin:
 
     def _lan_wanted(self: MessagingBackend) -> list[str]:
         """Contacts with no direct session on our network or the internet
-        (none, or only over Tor). None of those reached over the serial
-        device only (serial on in Settings)."""
+        (none, or only over Tor). None of those reached over the radio only
+        (both have serial on)."""
         out = []
         for peer in self.trusted.list_peers():
-            if peer.blocked or self.serial_only(peer.hash_id):
+            if peer.blocked or self.radio_only(peer.hash_id):
                 continue
             link = self.get_link(peer.hash_id)
             if (
@@ -186,8 +186,8 @@ class LanMixin:
     def _lan_contact_heard(
         self: MessagingBackend, hash_id: str, host: str, port: int, heard: beacon.Beacon
     ) -> None:
-        if self.serial_only(hash_id):
-            return  # serial is on in Settings: this contact, only over it
+        if self.radio_only(hash_id):
+            return  # both have serial on: this contact, only over the radio
         log.debug("LAN beacon from %s at %s:%d", hash_id[:8], host, port)
         self._remember_lan_address(hash_id, host, port)
         link = self.get_link(hash_id)

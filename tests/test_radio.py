@@ -15,10 +15,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 import airgap.core  # noqa: F401  (import order: core before transports)
-from airgap.core.messaging import radio
 from airgap.core.messaging.backend import MessagingBackend
 from airgap.core.protocol import beacon
 from airgap.core.protocol.messages import MessageType, parse_header
+from airgap.core.radio import beacons as radio
 from airgap.core.trusted import TrustedPeer
 from airgap.transports import android_serial
 from tests.test_android_serial import AirBridge
@@ -225,20 +225,18 @@ async def test_a_lost_handshake_answer_leaves_nobody_claiming_a_session(
 async def test_a_first_connection_over_the_network_moves_to_the_radio(
     radios: tuple[MessagingBackend, MessagingBackend],
 ) -> None:
-    """Serial is on. A contact added by ID never connected: the radio can't
-    recognise it yet, so its first connection is over the network. Once the
-    key is known the session moves to the radio and stays there."""
+    """Serial is on on both. A contact added by ID never connected: the radio
+    can't recognise it yet, so its first connection is over the network.
+    There each says its serial is on, and the session moves to the radio."""
     a, b = radios
     ah, bh = a.identities["tcp"].hash_id, b.identities["tcp"].hash_id
     a.trusted.add(TrustedPeer(hash_id=bh, name="bob"))
     b.trusted.add(TrustedPeer(hash_id=ah, name="alice"))
-    assert not a.serial_only(bh) and a.serial_only()
+    assert not a.radio_only(bh) and a.serial_on()
     assert b.tcp_transport is not None
     assert await a.connect_to_peer(bh, host="127.0.0.1", port=b.tcp_transport.port)
-    assert await wait_for(lambda: (l1 := a.get_link(bh)) is not None and l1.up
-                          and l1.transport == "tcp", timeout=15)
-    assert a.serial_only(bh) and b.serial_only(ah)  # (their keys are known now)
-    assert await a.send_radio_beacon()
+    assert await wait_for(lambda: a.radio_only(bh) and b.radio_only(ah), timeout=20)
+    assert a.trusted.get(bh).public_key  # type: ignore[union-attr]  (learnt over the network)
     assert await wait_for(lambda: _on_radio(a, b) and _on_radio(b, a), timeout=60)
     await a.send_message(bh, "radio only")
     assert await wait_for(
@@ -249,8 +247,8 @@ async def test_a_first_connection_over_the_network_moves_to_the_radio(
 async def test_the_same_wifi_never_takes_over_from_the_radio(
     radios: tuple[MessagingBackend, MessagingBackend],
 ) -> None:
-    """Serial is on: the session stays on the serial device even when both
-    are on the same Wi-Fi, and a contact dialing over the network is refused."""
+    """Both have serial on: the session stays on the serial device even when
+    both are on the same Wi-Fi, and a network session alongside it is refused."""
     a, b = radios
     _befriend(a, b)
     _befriend(b, a)
@@ -443,23 +441,28 @@ async def test_cancelling_a_radio_transfer_frees_the_link(
     assert time.monotonic() - sent_at < 10
 
 
-def test_settings_say_why_the_radio_stays_quiet(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    """Two radios that hear each other but never connect: Settings → Serial
-    says why (no contacts / never connected once)."""
+def test_settings_say_which_way_each_contact_goes(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """Settings → Serial says, per contact, radio or network and why."""
     from airgap.core.trusted import TrustedPeer
     from tests.test_e2e_nodes import make_node
 
-    a = make_node(tmp_path, "alice")
-    reasons = a._radio_reasons()
-    assert reasons["contacts"] == 0 and reasons["radio_calls"] == 0
-    # Added by ID only, never connected: no key to be recognised by.
-    a.trusted.add(TrustedPeer(hash_id="b" * 32, name="Bob"))
-    assert a._radio_reasons()["radio_no_key"] == ["Bob"]
-    # Paired (key known), not connected: the beacons call them.
+    a = make_node(tmp_path, "alice", enable_serial=True)
+    assert a.serial_status()["contacts"] == []
+    a.trusted.add(TrustedPeer(hash_id="b" * 32, name="Bob"))  # (added by ID: no key)
     cat = make_node(tmp_path, "cat").identity_store.load_or_create("Cat", "tcp")
-    a.trusted.add(TrustedPeer(hash_id=cat.hash_id, name="Cat", public_key=cat.public_bytes().hex()))
-    assert a._radio_reasons()["radio_calls"] == 1
-    assert "radio_on_lan" not in a._radio_reasons()  # (nothing comes before the radio now)
+    dan = make_node(tmp_path, "dan").identity_store.load_or_create("Dan", "tcp")
+    eve = make_node(tmp_path, "eve").identity_store.load_or_create("Eve", "tcp")
+    for ident, on in ((cat, None), (dan, False), (eve, True)):
+        a.trusted.add(TrustedPeer(hash_id=ident.hash_id, name=ident.name,
+                                  public_key=ident.public_bytes().hex(), serial_on=on))
+    states = {c["name"]: (c["state"], c["text"]) for c in a.serial_status()["contacts"]}
+    assert states["Bob"][0] == "network" and "never connected" in states["Bob"][1]
+    assert states["Cat"][0] == "both"
+    assert states["Dan"] == ("network", "has serial off — using Wi-Fi or mobile data")
+    assert states["Eve"][0] == "waiting" and "not in radio range" in states["Eve"][1]
+    assert a.route(eve.hash_id) == "serial" and a.route(dan.hash_id) == "network"
+    assert a.route(cat.hash_id) == "network" and a.radio_wanted(cat.hash_id)
+    assert not a.radio_wanted(dan.hash_id) and not a.radio_wanted("b" * 32)
 
 
 # ── The compact handshake on the radio ──

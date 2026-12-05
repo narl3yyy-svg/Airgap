@@ -12,10 +12,10 @@ from typing import Any
 import pytest
 
 import airgap.core  # noqa: F401  (import order: core before transports)
-from airgap.core.messaging import radio_calls as rc
 from airgap.core.messaging.backend import MessagingBackend
-from airgap.core.messaging.radio_calls import MediaPacker, call_plan
 from airgap.core.protocol.crypto import SHORT_OVERHEAD, CryptoBox, ReplayError, SessionKeys
+from airgap.core.radio import calls as rc
+from airgap.core.radio.calls import MediaPacker, call_plan
 from airgap.transports import serial_link
 from airgap.transports.serial_link import SHORT_MARK, SerialLink
 

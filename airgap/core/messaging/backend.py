@@ -27,8 +27,6 @@ from airgap.core.messaging.pairing import PairingMixin
 from airgap.core.messaging.paths import PathsMixin
 from airgap.core.messaging.ping import PingMixin
 from airgap.core.messaging.punch import PunchMixin
-from airgap.core.messaging.radio import RadioMixin
-from airgap.core.messaging.radio_calls import RadioCallsMixin
 from airgap.core.messaging.store import MAX_STORED_MESSAGES, MessageStore
 from airgap.core.messaging.sync import SyncMixin
 from airgap.core.messaging.tor import TorMixin
@@ -45,6 +43,7 @@ from airgap.core.protocol.messages import (
     normalize_transfer_id,
     parse_header,
 )
+from airgap.core.radio import RadioCallsMixin, RadioMixin
 from airgap.core.settings import prune_messages_by_retention
 from airgap.core.trusted import TrustedStore
 from airgap.transports.base import Transport, TransportEvent, TransportPeer
@@ -52,7 +51,6 @@ from airgap.transports.serial import SerialTransport
 from airgap.transports.serial_link import SHORT_MARK
 from airgap.transports.tcp import TCPTransport
 from airgap.utils.logging import get_logger
-from airgap.utils.platform import resolve_serial_port
 from airgap.utils.tasks import spawn
 
 log = get_logger(__name__)
@@ -228,12 +226,6 @@ class MessagingBackend(
             self.tcp_transport.on_datagram(self._on_transport_datagram)
             self.tcp_transport.accept_filter = self._inbound_allowed
 
-        if self.config.enable_serial:
-            # (Serial uses the main identity: a contact is the same contact
-            # over Wi-Fi, the internet or the radio.)
-            port = self.config.serial_port or None
-            self.serial_transport = SerialTransport(port=port, baudrate=self.config.serial_baud)
-            self._wire_transport(self.serial_transport)
         from airgap.core.protocol import pq
 
         log.info("Post-quantum crypto (ML-KEM-768, ML-DSA-65): %s", pq.backend_description())
@@ -243,14 +235,8 @@ class MessagingBackend(
         if self.tcp_transport:
             await self.tcp_transport.start()
             self.config.tcp_port = self.tcp_transport.port
-        if self.serial_transport:
-            try:
-                await self.serial_transport.start()
-                self._serial_error = None
-                self.radio_eager()
-            except Exception as exc:
-                self._record_serial_failure(self.serial_transport.port, exc)
-                self.serial_transport = None
+        if self.serial_on():
+            await self.apply_serial_transport()
 
         # (Nothing is announced automatically: devices are found by hand only.)
         await self.start_ping_loop()
@@ -305,96 +291,7 @@ class MessagingBackend(
             )
             await self.tcp_transport.stop()
             self.tcp_transport = None
-        if self.serial_transport:
-            log.info("Closing serial transport (%s)", self.serial_transport.port)
-            await self.serial_transport.stop()
-            self.serial_transport = None
-
-    def _record_serial_failure(self, port: str, exc: Exception) -> None:
-        from airgap.transports.android_serial import PREFIX
-        from airgap.utils.serial_access import format_serial_permission_help
-
-        error = (
-            str(exc) if port.startswith(PREFIX) or not port
-            else format_serial_permission_help(port, exc)
-        ) or "No serial device selected"
-        if error != self._serial_error:  # (the watchdog retries: say it once)
-            log.warning("%s", error)
-        self._serial_error = error
-
-    async def serial_watchdog(self) -> None:
-        """Serial on but not open (device plugged in later, USB permission just
-        granted, adapter unplugged and back): open it again. With "Automatic"
-        (or the saved adapter unplugged), move to a newly plugged-in one."""
-        if not self.config.enable_serial:
-            return
-        transport = self.serial_transport
-        if transport is not None and getattr(transport, "alive", True):
-            wanted = resolve_serial_port(self.config.serial_port)
-            if not wanted or wanted == transport.port:
-                return
-            log.info("Serial adapter %s plugged in — switching to it", wanted)
-        if transport is not None:
-            await transport.stop()
-            self.serial_transport = None
-        await self.apply_serial_transport(ask=False)  # (never nags: asks once per plug-in)
-        if self.serial_transport is not None:
-            await self.radio_tick(now_open=True)
-
-    async def ensure_serial_transport(self) -> dict[str, str]:
-        """Open serial transport if enabled but not yet running."""
-        if self.serial_transport:
-            return {"serial": "running"}
-        if not self.config.enable_serial:
-            return {"serial": "disabled"}
-        return await self.apply_serial_transport()
-
-    async def apply_serial_transport(self, *, ask: bool = True) -> dict[str, str]:
-        """Start, stop, or restart serial transport when settings change.
-        ``ask``: on Android, show the USB permission question again."""
-        want = self.config.enable_serial
-        port = resolve_serial_port(self.config.serial_port)
-        baud = self.config.serial_baud
-
-        if not want:
-            if self.serial_transport:
-                await self.serial_transport.stop()
-                self.serial_transport = None
-            self.identities.pop("serial", None)
-            return {"serial": "stopped"}
-
-        needs_restart = False
-        if self.serial_transport:
-            if (
-                getattr(self.serial_transport, "port", None) != port
-                or getattr(self.serial_transport, "baudrate", None) != baud
-            ):
-                await self.serial_transport.stop()
-                self.serial_transport = None
-                needs_restart = True
-        else:
-            needs_restart = True
-
-        if needs_restart:
-            if not port:
-                self._record_serial_failure("", FileNotFoundError("No serial adapter connected"))
-                return {"serial": "failed", "error": self._serial_error or ""}
-            self.serial_transport = SerialTransport(port=port, baudrate=baud, ask=ask)
-            self._wire_transport(self.serial_transport)
-            try:
-                await self.serial_transport.start()
-                self._serial_error = None
-                self.radio_eager()  # (just opened: let contacts in range know)
-            except Exception as exc:
-                port_name = port or self.serial_transport.port
-                self._record_serial_failure(port_name, exc)
-                self.serial_transport = None
-                return {
-                    "serial": "failed",
-                    "error": self._serial_error or str(exc),
-                }
-
-        return {"serial": "running" if self.serial_transport else "failed"}
+        await self.close_serial_device()
 
     def _inbound_allowed(self, ip: str) -> bool:
         """May this address open a TCP connection to us? Our own networks
@@ -500,8 +397,8 @@ class MessagingBackend(
                         return
                     if self.has_active_transfer_for(hash_id):
                         return
-                    if self.serial_only(hash_id):
-                        return  # serial is on: the radio reconnects it (radio.py)
+                    if self.radio_only(hash_id):
+                        return  # both have serial on: the radio reconnects it
                     if not self._reach_allowed(hash_id):
                         return
                     trusted = self.trusted.get(hash_id)
@@ -717,6 +614,8 @@ class MessagingBackend(
             await self._handle_rendezvous(hash_id, body)
         elif msg_type == MessageType.PUNCH:
             await self._handle_punch(hash_id, body)
+        elif msg_type == MessageType.ROUTE:
+            await self._handle_route(link, body)
 
     def _needs_verification(self, hash_id: str) -> bool:
         """This contact isn't verified (calls, files, shares and sync need it)."""
@@ -1379,49 +1278,10 @@ class MessagingBackend(
                     else DISCOVERY_PORT
                 ),
             }
-        if self.identities.get("serial") or self.config.enable_serial:
-            serial_port = (
-                self.serial_transport.port
-                if self.serial_transport
-                else self.config.serial_port
-            )
-            transport = self.serial_transport
-            status["serial"] = {
-                "active": transport is not None and getattr(transport, "alive", True),
-                "port": serial_port,
-                "baud": self.config.serial_baud,
-                "error": self._serial_error,
-                # Radio link counters (Settings → Serial shows them live).
-                "link": transport.link_stats() if transport is not None else {},
-                "peers": [
-                    link.peer_name or link.hash_id[:8]
-                    for link in self._links.values()
-                    if link.transport == "serial" and link.up
-                ],
-                # Why the radio may stay quiet (Settings → Serial says so):
-                **self._radio_reasons(),
-            }
+        if self.serial_on():
+            status["serial"] = self.serial_status()
         status["tor"] = self.tor_status()
         return status
-
-    def _radio_reasons(self) -> dict[str, Any]:
-        """Who the radio calls, and why the others aren't called: only contacts
-        connect over it; one never connected even once has no key to be
-        recognised by yet."""
-        contacts = [p for p in self.trusted.list_peers() if not p.blocked]
-        no_key, callable_ = [], 0
-        for peer in contacts:
-            link = self.get_link(peer.hash_id)
-            name = peer.name or peer.hash_id[:8]
-            if not peer.public_key:
-                no_key.append(name)
-            elif not (link and link.up and link.transport == "serial"):
-                callable_ += 1
-        return {
-            "contacts": len(contacts),
-            "radio_calls": callable_,  # contacts the beacons name now
-            "radio_no_key": no_key[:8],  # added by ID, never connected yet
-        }
 
     def _history_enabled(self) -> bool:
         return self.config.message_retention_hours > 0

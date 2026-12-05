@@ -207,7 +207,7 @@ class AnnounceMixin:
                         "UDP discovery socket is not available — restart the node",
                     )
         elif transport_name == "serial":
-            if not self.serial_transport and self.config.enable_serial:
+            if not self.serial_transport and self.serial_on():
                 result = await self.ensure_serial_transport()
                 if result.get("serial") != "running":
                     err = (
@@ -319,7 +319,7 @@ class AnnounceMixin:
             link = self.get_link(peer.hash_id)
             if (
                 newer and not trusted.blocked and not (link and link.handshake_complete)
-                and not self.serial_only(peer.hash_id)
+                and not self.radio_only(peer.hash_id)
             ):
                 # A contact just told us, signed, where it is on our own
                 # network (Find by IP over the VPN, Announce on the Wi-Fi):

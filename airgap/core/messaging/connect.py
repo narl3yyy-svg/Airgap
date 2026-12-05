@@ -214,8 +214,8 @@ class ConnectMixin:
     def _resolve_transport(
         self: MessagingBackend, hash_id: str, requested: str
     ) -> str:
-        if self.serial_only(hash_id):
-            return "serial"  # serial is on in Settings: this contact, only over it
+        if self.radio_only(hash_id):
+            return "serial"  # both have serial on: this contact, only over it
         if requested == "serial" and self.serial_transport:
             return "serial"  # (contacts aren't discovered over the radio: beacons only)
         discovered = self.discovery.get(hash_id, requested) or self.discovery.get(
@@ -522,7 +522,9 @@ class ConnectMixin:
         self._cancel_reconnect(remote_hash)
         if link.transport == "serial":
             self._radio_waiting.pop(remote_hash, None)  # (a later wait starts afresh)
+            self.note_peer_serial(remote_hash, True)  # (a radio session: theirs is on)
             self.radio_media_hello(link)  # (calls: compact media, if they take it)
+        await self.send_route(link)  # (our serial setting: which way we meet)
         if not self.has_active_transfer_for(remote_hash):
             await self.ping_peer(remote_hash)
         await self._resume_paused_transfers_for_peer(remote_hash)
@@ -975,9 +977,6 @@ class ConnectMixin:
         if not self._identity_protocol(data):
             await self._reject_connection(peer_id)
             return
-        # (Asked before their key is pinned below: a contact that never
-        # connected has its first connection over the network.)
-        serial_only = self.serial_only(str(data.get("hash_id", "")).strip().lower())
         ident = self._verify_remote_identity(data)
         hello = self._parse_identity_kx(data, ack=False)
         if not ident or not hello:
@@ -1024,10 +1023,15 @@ class ConnectMixin:
             log.info("Kept the direct path to %s (refused a Tor session)", remote_hash[:8])
             await self._reject_connection(peer_id)
             return
-        if self._infer_transport(peer_id) != "serial" and serial_only:
-            # Serial is on in Settings: this contact is reached over the
-            # serial device and nothing else.
-            log.info("Serial is on — refused a network session from %s", remote_hash[:8])
+        if (
+            self._infer_transport(peer_id) != "serial"
+            and self.radio_only(remote_hash)
+            and self._beats_radio(existing)
+        ):
+            # Both have serial on and the radio session works: it stays. (A
+            # fresh network session, with no radio session, is always let in:
+            # their serial may be off now, and it says so once it is up.)
+            log.info("Kept the radio session with %s (refused a network one)", remote_hash[:8])
             await self._reject_connection(peer_id)
             return
         expected = self.tcp_transport.expected_peer(peer_id) if self.tcp_transport else None

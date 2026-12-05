@@ -17,11 +17,11 @@ import pytest
 import airgap.core  # noqa: F401  (import order: core before transports)
 from airgap.core.messaging import connect as connect_mod
 from airgap.core.messaging import links as links_mod
-from airgap.core.messaging import radio_calls as rc
 from airgap.core.messaging import transfer as transfer_mod
 from airgap.core.messaging.backend import MessagingBackend, NodeConfig
 from airgap.core.messaging.links import PeerLink
-from airgap.core.messaging.radio_calls import MediaPacker
+from airgap.core.radio import calls as rc
+from airgap.core.radio.calls import MediaPacker
 from airgap.transports import serial_link
 from airgap.transports.serial_link import SerialLink
 from tests.test_e2e_nodes import make_node, trust

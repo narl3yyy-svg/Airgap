@@ -132,7 +132,7 @@ class AirgapNode:
         self.config.message_retention_hours = settings.message_retention_hours
         self.config.auto_download_mb = settings.auto_download_mb
         self.config.auto_download_radio_mb = settings.auto_download_radio_mb
-        serial_turned_on = settings.enable_serial and not self.config.enable_serial
+        serial_was_on = self.config.enable_serial
         self.config.enable_serial = settings.enable_serial
         self.config.serial_port = settings.serial_port
         self.config.serial_baud = settings.serial_baud
@@ -157,10 +157,7 @@ class AirgapNode:
             if identity.name != settings.display_name:
                 identity.name = settings.display_name
                 self.backend.identity_store.save(identity)
-        await self.backend.apply_serial_transport()
-        if serial_turned_on:
-            # Serial on: contacts are reached over the serial device only.
-            await self.backend.close_network_sessions()
+        await self.backend.serial_setting_changed(serial_was_on)
         if direct_changed:
             await self.backend.addresses_changed()
         if tor_changed:

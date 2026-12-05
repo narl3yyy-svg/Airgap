@@ -1,5 +1,57 @@
 # Airgap Release Notes
 
+## v0.20.0 (2026-12-04)
+
+### Serial: both on → the radio; one off → Wi-Fi or mobile data
+- **The rule is new.** Each device now tells its contacts whether its
+  *Settings → Serial* is on (inside the encrypted session). When you and a
+  contact both have it on, you're connected over the serial device only,
+  even with Wi-Fi there. When either of you has it off, Wi-Fi or mobile
+  data is used. Before, a device with serial on refused every network
+  connection, so one side on and the other off meant no connection at all.
+- **Changing the setting moves your sessions at once**, both ways: turn
+  serial off and the contact is told over the radio and you meet over the
+  network within seconds; turn it on again (both) and you're back on the
+  radio. A file that was moving carries on over the new path.
+- **No more locking each other out.** A network connection is never
+  refused just because serial is on (a contact whose serial is off must be
+  able to reach you); it moves to the radio once both have said they're on.
+  If the "serial off" message is lost on the air, the contact still gets
+  in over the network.
+- **Settings → Serial says, for each contact, which way and why**: over the
+  radio; has serial off, using Wi-Fi or mobile data; both on, not in radio
+  range yet; never connected yet (the first time goes over the network).
+- **Both devices need 0.20.0** for "on for one, off for the other" to work:
+  0.19.8 and older still refuse network connections while their serial is on.
+
+### Settings no longer undo what you change
+- **A checkbox you unticked came back on when you pressed Save.** While
+  Settings was open, the app's status refresh (every few seconds) refilled
+  the whole form with the last saved values, undoing what you had changed
+  but not saved yet. This hit every setting, on the PC and on Android: the
+  form is now filled only when Settings opens.
+
+### Save all: one file, one window
+- **Saving the photos of an album opens one Save window**, not one per
+  photo. On the PC they come as one archive: a `.lode` where Lode is
+  installed, a `.zip` elsewhere (Windows, macOS). The photos inside are
+  the originals. On Android, nothing changes: you pick a folder once and
+  the photos are saved into it.
+
+### No more flicker while sending photos
+- **The chat no longer reloads every picture on every progress step.** It
+  was rebuilt from scratch each time something changed, so sending six
+  photos made the whole chat flicker dozens of times. Now only what changed
+  is updated; unchanged bubbles and their pictures stay as they are.
+
+### Under the hood
+- The radio code was rewritten around one rule in one place
+  (`airgap/core/radio/`: the route, the serial device, beacons, calls),
+  instead of the "serial only" check spread over nine files.
+- The serial link is split into modules (`airgap/transports/serial_link/`:
+  framing, timing, reliable messages, voice, statistics). Its wire format and
+  timing are unchanged.
+
 ## v0.19.8 (2026-12-04)
 
 ### Calls connect on radios that send one way at a time
